@@ -1,0 +1,156 @@
+# Starfall (working title): a Nish entry
+
+**Status: server experiment, game to come.** The server speaks the core contract
+([docs/CORE.md](../../docs/CORE.md), [docs/PROTOCOL.md](../../docs/PROTOCOL.md)) on the open map
+and passes `tide-bot --mode check`. There is no game layer and no real browser client yet:
+`web/index.html` is a placeholder, and the folder name is a placeholder until the game has a name.
+
+- **Language:** [Nish](https://github.com/amritk/nish), a TypeScript-syntax language compiled
+  ahead of time to native code through LLVM. Nish 0.64.0 is pinned in `install.sh`.
+- **Dependencies:** none outside Nish's standard library (`nish:net`, `nish/sync/shm`, `nish/bytes`,
+  prefork).
+
+## Running it
+
+```bash
+sudo ./install.sh                 # clang-18, Node 22, nish@0.64.0 into /opt/nish
+./build.sh                        # -> bin/starfall
+HOTSPOT_SEED=42 PORT=7000 ./run.sh
+# from the repo root, in another shell:
+./target/release/tide-bot --port 7000 --seed 42 --mode check
+```
+
+`run.sh` honours `WORKERS` (default: the CPU count, at most 16) and `CAP` (players per worker,
+default 4096, a multiple of 64; `WORKERS × CAP ≤ 65536`). `SHARE_PORTS=1` makes every worker bind
+every port with `SO_REUSEPORT`. By default each worker owns the ports `i % WORKERS == worker`.
+
+For local development with a compiler in `node_modules`:
+`NISH=~/apps/me/nish064/node_modules/.bin/nish ./build.sh`. Add `-g` to the compile line to get
+perf symbols.
+
+## Server design
+
+```
+supervisor (main.ts) ── creates shm region "starfall-<port>", stores t0, preforks W workers
+   │
+   ├─ worker 0 ── owns ports 7000, 7008 ─┐
+   ├─ worker 1 ── owns ports 7001, 7009 ─┤   shared region: per-worker position records
+   ...                                    ├── (2 parities), name records, a tick barrier
+   └─ worker 7 ── owns ports 7007, 7015 ─┘
+```
+
+There are several processes because Nish threads cannot share writable memory. Each worker is
+one process with its own players, and the workers meet through a `SharedRegion` (POSIX shm).
+
+**One tick T (20 Hz, on the shared t0 clock), in every worker at once:**
+
+1. **Phase A.** Drain the sockets, apply each player's latest MOVE (f32 step of exactly 5, clamped
+   to [0, 10000]) and USE (1 s cooldown, odds from `data/core.json`). Write every own player's
+   16-byte position record (id, f32 x, f32 y, flags, alive) into parity `T % 2` of the region.
+   Then arrive at a futex barrier (spin 200, then `waitI32` with a 20 ms timeout).
+2. **Gather.** Read every worker's records and counting-sort them into a 200×200 grid of
+   50-unit cells, *one grid per phase* (`slot % 4`). Also build `grec`, the 13-byte STATE records
+   in grid order, so a view only copies them.
+3. **View, per own player.**
+   - Near scan: the 3×3 cells around the player, in all phases, within 50 units. These go out every tick.
+   - Far scan: only the due phase (`tick % 4`), within 150 units, or 155 for a player already in
+     view (hysteresis). Every far player is therefore sent at least every 4th tick, as the
+     contract requires.
+   - Each viewer keeps a bitset of the global slots it has been told about, plus a summary
+     bitmask over the bitset's words. A new slot queues INFO (id, name) on the reliable lane.
+     LEAVE is reconciled once per phase, by walking the due phase's bits (`PHASE_MASK << due`,
+     `Math.ctz64`) and dropping those not stamped this tick.
+   - A freed slot is quarantined for 20 ticks, so every viewer's bit for it is cleared before
+     another player reuses it.
+4. **Send.**
+   - Each player's tick is packed into 1400-byte segments: DATA header, reliable messages
+     (new ones plus resends after 20 ticks, at most 4 a tick), STATE records and TICK_END. The
+     segments are zero-padded to exactly 1400 bytes, so one buffer can be split by GSO.
+   - Players are packed back to back into one 11 MB output buffer, and each socket queues its
+     messages (≤ 46 segments each, under 64 KB).
+   - `udpSendBatch` (sendmmsg with a per-message `UDP_SEGMENT`) hands a socket's queue to the
+     kernel in one system call every 64 messages, so sends interleave with view work. Destination addresses are read in place from the session table.
+
+**Sessions.**
+- The id/session is `(generation << 16) | global slot`.
+- The handshake cookie is `mix64(address hash, nonce, epoch = tick / 200, secret)`, so a
+  HELLO costs no state.
+- Players time out after 100 silent ticks. A reliable ring that overflows (128 chunks)
+  drops the player instead of corrupting their state.
+
+**Hotspot.** The splitmix64 path from CORE.md. Every worker computes it, and it advances after
+`tick++` when `tick % 1200 == 0`, so a join on the boundary tick sees the new position.
+
+**Spawns.** Uniform in [100, 9900]², the open map. The swarm load (40% of bots chasing a 300-unit disc around
+the hotspot) is the expensive part. It decides the per-player bytes, not the spawn points.
+
+## Measured (local, one machine)
+
+The machine is 32 threads, with the server pinned to 8 (CPUs 0-3,16-19) and `tide-bot` to the
+other 24, over loopback, so there is no NIC limit. `--step-secs 60`, the official ramp pacing.
+
+| Build | Result |
+|---|---|
+| first working build (Nish 0.60) | ramp: 16k–22k PASS, 24k FAIL. 15k hold PASS (p99 19 ms, vis 100% of 27M checks, 41.8 KB/player/s) |
+| optimized view/gather (Nish 0.60) | ramp from 22k step 1k: 22k (p99 6 ms), 23k (p99 18), 24k (p99 28) PASS. 25k and 24.5k FAIL. **24,000**, 83 KB/player/s |
+| Nish 0.64, same source (control) | ramp from 22k: 22k (p99 11 ms), 23k (p99 20) PASS. 24k FAIL. **23,000**, 80 KB/player/s |
+| Nish 0.64 + `udpSendBatch`, one 1,024-message flush at the end of the tick | 22k (p99 17), 23k (p99 27) PASS. 24k FAIL. **23,000**, 72 KB/player/s |
+| **Nish 0.64 + `udpSendBatch` every 64 messages (current)** | 22k (p99 14), 23k (p99 18), 24k (p99 27) PASS. 25k and 24.5k FAIL. **24,000**, 71 KB/player/s |
+
+The bot seed is random and the crowd density changes from run to run, so ±1k between single
+ramps is noise. Compare builds with back-to-back ramps.
+
+Conformance (`--mode check`, 200 bots, 120 s): **CONFORMANT**, all 24 checks PASS, jitter p99 1 ms.
+
+**What fails first:** dense hotspot crowds. When the swarm piles up, a worker's bytes per tick go from
+~12 MB to ~32 MB, views take up to 50 ms, and the lateness accumulates. Receive and phase A stay small.
+
+**The real ceiling is the official box, not the code.** Every player in a crowd sees every
+other, so the traffic grows with N². Under the bots' behaviour the estimate is ~11.7 Gbps at 22k
+players, against a 12.5 Gbps NIC and the load generator's 100 KB/s-per-player limit. So the
+c6in.2xlarge should top out near **21–22k**, and the tie-breaks (tick jitter p99, then bytes per
+player) will probably decide placings. Those are where the remaining work is.
+
+## Upstreamed to Nish for this entry
+
+All landed in Nish 0.62–0.64 and are used here:
+
+| Feature | Replaced |
+|---|---|
+| `bitsToF32` | a hand-built f64 bit pattern (subnormals lost) |
+| f32/u64 module constants, u64 literals above 2^53 | `w64(hi, lo)` at every use |
+| float literals take their float operand's type | `toF64(500)`-style literals |
+| `Math.ctz64` / `clz64` / `popcount64` | a ctz built from `Math.clz32` |
+| `udpSendBatch` / `udpRecvBatch` (sendmmsg/recvmmsg) | one `udpSendTo` syscall per player per tick |
+| `getF32LE` / `setF32LE` in `nish/bytes` | (available; the hot path uses its own little-endian helpers) |
+| `copyBytes` as one `llvm.memmove` | a 13-byte unchecked byte loop |
+
+The prompts are in `../../../mmo-nish-prompts.md` in the author's workspace, which is outside this repo.
+
+## Notes for whoever picks this up next
+
+- **Files:**
+  - `src/main.ts`: supervisor and env.
+  - `src/worker.ts`: everything per tick.
+  - `src/core.ts`: splitmix, hotspot, USE odds, movement.
+  - `src/shared.ts`: the region layout.
+- **Worker log:** each worker prints a line every 100 ticks: players, gather µs, views µs, late,
+  bytes/tick, datagrams/tick, resent/tick, max view µs, max lateness, drainEnd, phaseA, barrier.
+  Use it first when a ramp step fails.
+- **Local test loop:**
+  - Run `tide-bot --mode check` first.
+  - Then `tide-bot --mode ramp --start 22000 --step 1000 --step-secs 60`, with the server under
+    `taskset -c 0-3,16-19` and the bot on the rest.
+  - Kill the server with `pkill -x starfall`, not `pkill -f`: `-f` matches the shell running the
+    script and kills it too.
+  - For profiles: `perf record -F 499 -e cycles:u -p <pids>`, then `perf report --sort srcline` on a `-g` build.
+- **Open ideas:**
+  - Jitter: steadier send timing, pacing each player's send to a fixed offset in the tick.
+  - Receive: `udpRecvBatch` in `drain`. The sockets are not bound with GRO, so it can be dropped
+    in directly. Inputs are small, so it is worth less than the send batching.
+  - The game layer: extension opcodes `0xA0–0xFF`.
+  - A real `web/` client through the WebSocket bridge.
+- **Real-NIC testing** needs two machines, e.g. the old contest rig VMs or two c6in.2xlarge.
+  Loopback hides the NIC ceiling. Once the PR's CI is green, a maintainer can add the
+  `benchmark` label. The official boxes then run the check, the ramp and the hold, and the bot
+  posts the score on the PR (`ops/bench/drive.sh` upstream).

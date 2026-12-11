@@ -1,0 +1,1404 @@
+// One worker process: it owns a share of the players (the clients that land
+// on its sockets), their sessions and reliable lanes, moves them, and builds
+// and sends their views of the whole world every tick.
+//
+// A tick T, in every worker at once:
+//   A. take what arrived, move own players, write their positions into the
+//      shared region's parity T % 2, and arrive at the barrier;
+//   B. once every worker has arrived, read every worker's positions, bucket
+//      them into a grid, and build and send each own player's datagrams.
+//
+// Visibility. Players within 50 units are sent every tick. Farther ones, up
+// to 150 (155 for one already in view), are sent on the tick whose phase,
+// T % 4, is their global slot % 4, so a grid is kept per phase and a view
+// reads only the due phase's cells past 50 units. Each viewer keeps a bitset
+// of the slots it has been told about (INFO); a slot leaves (LEAVE) when its
+// phase comes round and it is no longer in range. A freed slot is held empty
+// for QUARANTINE ticks, so that every viewer's bit for it is cleared before
+// another player takes it.
+import { pollAdd, pollCreate, pollWait, udpBind, udpRecvFrom, udpSendBatch, udpSendTo, netSetOption, NET_SO_RCVBUF, NET_SO_SNDBUF } from "nish:net"
+import { monotonicNanos } from "nish:process"
+import { copyBytes } from "nish/bytes"
+import { uncheckedGet, uncheckedSet } from "nish:unsafe"
+import { ACQUIRE, RELEASE, SEQ_CST, SharedRegion } from "nish/sync/shm"
+import { GOLDEN, HOT_EVERY, HOT_RADIUS, HotspotPath, mix64, SplitMix, stepAxis, TICK_NS, USE_COOLDOWN, useOutcome, useReward } from "./core"
+import { HDR_ARRIVED, HDR_HW, HDR_T0, Layout, NAME_MAX, NAME_REC, POS_REC } from "./shared"
+
+// Datagram kinds (docs/PROTOCOL.md).
+const K_HELLO: i32 = 1
+const K_CHALLENGE: i32 = 2
+const K_CONNECT: i32 = 3
+const K_ACCEPT: i32 = 4
+const K_DATA: i32 = 5
+const K_BYE: i32 = 6
+const DATA_HDR: i32 = 21
+const SEG: i32 = 1400
+/**
+ * Messages queued per socket before a sendmmsg. Small on purpose: flushing every
+ * 64 messages interleaves sends with the view work, which held 24k locally with
+ * lower jitter than one 1,024-message batch at the end of the tick (23k).
+ */
+const BATCH: i32 = 64
+/** The shared output buffer: players are packed back to back until it is flushed. */
+const OUT_CAP: i32 = SEG * 8192
+const SEED_SALT: u64 = 0x5eed12349abcdef1
+const FNV_PRIME: u64 = 0x100000001b3
+/** Every fourth bit: shifted left by a phase p, the slots `s % 4 == p` of a 64-slot word. */
+const PHASE_MASK: u64 = 0x1111111111111111
+const REL_MAX: i32 = 1300
+const REL_HDR: i32 = 6
+const CHUNK: i32 = REL_HDR + REL_MAX
+/** Segments one GSO send carries at most: 46 x 1400 stays under 64 KB. */
+const GSO_MAX: i32 = 46
+
+// Core opcodes.
+const C_HELLO: i32 = 0x01
+const C_MOVE: i32 = 0x02
+const C_USE: i32 = 0x03
+const C_LAYER: i32 = 0x04
+const S_WELCOME: i32 = 0x81
+const S_STATE: i32 = 0x82
+const S_LEAVE: i32 = 0x83
+const S_INFO: i32 = 0x84
+const S_RESULT: i32 = 0x85
+const S_HOTSPOT: i32 = 0x86
+const S_TICK_END: i32 = 0x87
+const S_REJECT: i32 = 0x88
+const EXT_FIRST: i32 = 0xa0
+
+// Session states.
+const ST_FREE: i32 = 0
+const ST_CONNECTED: i32 = 1 // ACCEPTed, waiting for HELLO
+const ST_JOINED: i32 = 2
+const ST_QUARANTINE: i32 = 3
+
+const QUARANTINE: i32 = 20
+const TIMEOUT_TICKS: i32 = 100
+const RESEND_TICKS: i32 = 20
+/** Unacked messages resent to one player in one tick, at most. */
+const RESEND_MAX: i32 = 4
+/** Reliable messages a player may have unacked before it is dropped. */
+const RELQ: i32 = 128
+
+// The grid: 50-unit cells, one grid per phase, keyed (phase, row, column).
+const CELL: f64 = 50
+const GRID: i32 = 200
+const BUCKETS: i32 = 4 * GRID * GRID
+
+
+export class Config {
+  worker: i32 = 0
+  workers: i32 = 1
+  cap: i32 = 4096
+  port: i32 = 7000
+  ports: i32 = 16
+  shareAll: boolean = false
+  seed: u64 = 1
+  chunks: i32 = 32768
+  sockBuf: i32 = 16777216
+}
+
+const cellOf = (v: f32): i32 => {
+  let c: i32 = toI32(v / toF32(CELL))
+  if (c < 0) {
+    c = 0
+  }
+  if (c >= GRID) {
+    c = GRID - 1
+  }
+  return c
+}
+
+const put16 = (b: u8[], o: i32, v: i32): void => {
+  b[o] = toU8(v & 0xff)
+  b[o + 1] = toU8((v >> 8) & 0xff)
+}
+const put32 = (b: u8[], o: i32, v: u32): void => {
+  b[o] = toU8(v & 0xff)
+  b[o + 1] = toU8((v >> 8) & 0xff)
+  b[o + 2] = toU8((v >> 16) & 0xff)
+  b[o + 3] = toU8((v >> 24) & 0xff)
+}
+const put64 = (b: u8[], o: i32, v: u64): void => {
+  put32(b, o, toU32(v & 0xffffffff))
+  put32(b, o + 4, toU32(v >> 32))
+}
+const get16 = (b: u8[], o: i32): i32 => toI32(b[o]) | (toI32(b[o + 1]) << 8)
+const get32 = (b: u8[], o: i32): u32 =>
+  toU32(b[o]) | (toU32(b[o + 1]) << 8) | (toU32(b[o + 2]) << 16) | (toU32(b[o + 3]) << 24)
+const get64 = (b: u8[], o: i32): u64 => toU64(get32(b, o)) | (toU64(get32(b, o + 4)) << 32)
+const getF32 = (b: u8[], o: i32): f32 => bitsToF32(toI32(get32(b, o)))
+const putF32 = (b: u8[], o: i32, v: f32): void => put32(b, o, toU32(f32ToBits(v)))
+
+export class Worker {
+  cfg: Config
+  lay: Layout
+  region: SharedRegion
+  me: i32
+  cap: i32
+  gs: i32
+  secret: u64
+  rng: SplitMix
+  hot: HotspotPath
+  tick: i32 = 0
+  t0: i64 = 0
+
+  // sockets
+  fds: i32[] = []
+  loop: i32 = -1
+  ready: i32[]
+  rbuf: u8[]
+  from: u8[]
+  meta: i32[]
+  small: u8[]
+
+  // sessions and players, by local slot
+  state: i32[]
+  sess: u32[]
+  gen: i32[]
+  sock: i32[]
+  addr: u8[]
+  addrKey: u64[]
+  nonce: u64[]
+  since: i32[]
+  lastRx: i32[]
+  quarUntil: i32[]
+  freeList: i32[]
+  freeN: i32 = 0
+  hw: i32 = 0
+  px: f32[]
+  py: f32[]
+  dx: f32[]
+  dy: f32[]
+  moveSeq: u32[]
+  flags: u8[]
+  lastUse: i32[]
+  balance: u64[]
+  recvNext: u32[]
+  nameLen: u8[]
+  nameBytes: u8[]
+
+  // reliable lane: a pool of chunks, a ring of them per player
+  chBuf: u8[]
+  chLen: i32[]
+  chSeq: u32[]
+  chSent: i32[]
+  chFree: i32[]
+  chFreeN: i32 = 0
+  relQ: i32[]
+  relHead: i32[]
+  relCount: i32[]
+  relOpen: i32[]
+  relNext: u32[]
+  overflow: u8[]
+
+  // the world as read after the barrier, by global slot
+  wid: u32[]
+  wx: f32[]
+  wy: f32[]
+  wfl: u8[]
+  walive: u8[]
+  whw: i32[]
+  posOut: u8[]
+  posIn: u8[]
+  nameCacheId: u32[]
+  nameCache: u8[]
+  nameIn: u8[]
+
+  // the grid
+  bstart: i32[]
+  gx: f32[]
+  gy: f32[]
+  gslot: i32[]
+  grec: u8[]
+
+  // views
+  vis: u64[]
+  wpo: i32
+  vsum: u64[]
+  spo: i32
+  stamp: i32[]
+  tok: i32 = 0
+  emit: i32[]
+  emitN: i32 = 0
+  leaves: u32[]
+  leavesN: i32 = 0
+  out: u8[]
+  /** Where the next player's datagrams start in `out`. */
+  ob: i32
+  /** Per socket: queued messages, and each one's offset, length, address offset and segment size. */
+  bN: i32[]
+  bOff: i32[]
+  bLen: i32[]
+  bAddr: i32[]
+  bSeg: i32[]
+  sOff: i32[]
+  sLen: i32[]
+  sAddr: i32[]
+  sSeg: i32[]
+  sentBytes: i64 = 0
+  sentDgrams: i64 = 0
+  resentBytes: i64 = 0
+  maxViews: i64 = 0
+  maxLate: i64 = 0
+  maxDrain: i64 = 0
+  maxA: i64 = 0
+  maxWait: i64 = 0
+
+  constructor(cfg: Config, lay: Layout, region: SharedRegion) {
+    this.cfg = cfg
+    this.lay = lay
+    this.region = region
+    this.me = cfg.worker
+    this.cap = cfg.cap
+    this.gs = lay.gs
+    this.secret = mix64(toU64(monotonicNanos()) ^ (toU64(cfg.worker) << 40) ^ SEED_SALT)
+    this.rng = new SplitMix(cfg.seed ^ (toU64(cfg.worker + 1) * GOLDEN) ^ toU64(monotonicNanos()))
+    this.hot = new HotspotPath(cfg.seed)
+    const cap = cfg.cap
+    const gs = lay.gs
+    this.ready = new Array<i32>(128)
+    this.rbuf = new Array<u8>(65536)
+    this.from = new Array<u8>(18)
+    this.meta = new Array<i32>(2)
+    this.small = new Array<u8>(64)
+    this.state = new Array<i32>(cap)
+    this.sess = new Array<u32>(cap)
+    this.gen = new Array<i32>(cap)
+    this.sock = new Array<i32>(cap)
+    this.addr = new Array<u8>(cap * 18)
+    this.addrKey = new Array<u64>(cap)
+    this.nonce = new Array<u64>(cap)
+    this.since = new Array<i32>(cap)
+    this.lastRx = new Array<i32>(cap)
+    this.quarUntil = new Array<i32>(cap)
+    this.freeList = new Array<i32>(cap)
+    for (let l: i32 = cap - 1; l >= 0; l--) {
+      this.freeList[this.freeN] = l
+      this.freeN = this.freeN + 1
+    }
+    this.px = new Array<f32>(cap)
+    this.py = new Array<f32>(cap)
+    this.dx = new Array<f32>(cap)
+    this.dy = new Array<f32>(cap)
+    this.moveSeq = new Array<u32>(cap)
+    this.flags = new Array<u8>(cap)
+    this.lastUse = new Array<i32>(cap)
+    this.balance = new Array<u64>(cap)
+    this.recvNext = new Array<u32>(cap)
+    this.nameLen = new Array<u8>(cap)
+    this.nameBytes = new Array<u8>(cap * NAME_MAX)
+
+    const nch = cfg.chunks
+    this.chBuf = new Array<u8>(nch * CHUNK)
+    this.chLen = new Array<i32>(nch)
+    this.chSeq = new Array<u32>(nch)
+    this.chSent = new Array<i32>(nch)
+    this.chFree = new Array<i32>(nch)
+    for (let c: i32 = nch - 1; c >= 0; c--) {
+      this.chFree[this.chFreeN] = c
+      this.chFreeN = this.chFreeN + 1
+    }
+    this.relQ = new Array<i32>(cap * RELQ)
+    this.relHead = new Array<i32>(cap)
+    this.relCount = new Array<i32>(cap)
+    this.relOpen = new Array<i32>(cap)
+    this.relNext = new Array<u32>(cap)
+    this.overflow = new Array<u8>(cap)
+
+    this.wid = new Array<u32>(gs)
+    this.wx = new Array<f32>(gs)
+    this.wy = new Array<f32>(gs)
+    this.wfl = new Array<u8>(gs)
+    this.walive = new Array<u8>(gs)
+    this.whw = new Array<i32>(lay.workers)
+    this.posOut = new Array<u8>(cap * POS_REC)
+    this.posIn = new Array<u8>(gs * POS_REC)
+    this.nameCacheId = new Array<u32>(gs)
+    this.nameCache = new Array<u8>(gs * NAME_REC)
+    this.nameIn = new Array<u8>(NAME_REC)
+
+    this.bstart = new Array<i32>(BUCKETS + 1)
+    this.gx = new Array<f32>(gs)
+    this.gy = new Array<f32>(gs)
+    this.gslot = new Array<i32>(gs)
+    this.grec = new Array<u8>(gs * 13)
+
+    this.wpo = toI32(gs / 64)
+    this.vis = new Array<u64>(cap * this.wpo)
+    this.spo = toI32((this.wpo + 63) / 64)
+    this.vsum = new Array<u64>(cap * this.spo)
+    this.stamp = new Array<i32>(gs)
+    this.emit = new Array<i32>(gs)
+    this.leaves = new Array<u32>(gs)
+    this.out = new Array<u8>(OUT_CAP)
+    this.ob = 0
+    this.bN = new Array<i32>(16)
+    this.bOff = new Array<i32>(16 * BATCH)
+    this.bLen = new Array<i32>(16 * BATCH)
+    this.bAddr = new Array<i32>(16 * BATCH)
+    this.bSeg = new Array<i32>(16 * BATCH)
+    this.sOff = new Array<i32>(BATCH)
+    this.sLen = new Array<i32>(BATCH)
+    this.sAddr = new Array<i32>(BATCH)
+    this.sSeg = new Array<i32>(BATCH)
+  }
+
+  /** Bind this worker's sockets: its share of the ports, or every port shared. */
+  bind(): boolean {
+    this.loop = pollCreate()
+    for (let i: i32 = 0; i < this.cfg.ports; i++) {
+      if (!this.cfg.shareAll && i % this.lay.workers !== this.me) {
+        continue
+      }
+      const fd: i32 = udpBind("0.0.0.0", this.cfg.port + i, this.cfg.shareAll ? 1 : 0)
+      if (fd < 0) {
+        console.error(`worker ${this.me}: udp bind ${this.cfg.port + i}: ${fd}`)
+        return false
+      }
+      netSetOption(fd, NET_SO_RCVBUF, this.cfg.sockBuf)
+      netSetOption(fd, NET_SO_SNDBUF, this.cfg.sockBuf)
+      pollAdd(this.loop, fd, 1, toI32(this.fds.length))
+      this.fds.push(fd)
+    }
+    return true
+  }
+
+  // ------------------------------------------------------------ receive
+
+  drain(): void {
+    for (let k: i32 = 0; k < toI32(this.fds.length); k++) {
+      const fd: i32 = this.fds[k]
+      while (true) {
+        const n: i32 = udpRecvFrom(fd, this.rbuf, 0, 2048, this.from, this.meta)
+        if (n < 0) {
+          break
+        }
+        this.onDatagram(k, n)
+      }
+    }
+  }
+
+  addrHash(a: u8[], o: i32): u64 {
+    let h: u64 = this.secret
+    for (let i: i32 = 0; i < 18; i++) {
+      h = (h ^ toU64(a[o + i])) * FNV_PRIME
+    }
+    return mix64(h)
+  }
+
+  cookie(key: u64, nonce: u64, epoch: i32): u64 {
+    return mix64(key ^ mix64(nonce ^ toU64(epoch) ^ this.secret))
+  }
+
+  sameAddr(l: i32): boolean {
+    const o: i32 = l * 18
+    for (let i: i32 = 0; i < 18; i++) {
+      if (this.addr[o + i] !== this.from[i]) {
+        return false
+      }
+    }
+    return true
+  }
+
+  reply(k: i32, n: i32): void {
+    udpSendTo(this.fds[k], this.small, 0, n, this.from, 0, 0)
+  }
+
+  onDatagram(k: i32, n: i32): void {
+    if (n < 1) {
+      return
+    }
+    const kind: i32 = toI32(this.rbuf[0])
+    if (kind === K_DATA) {
+      this.onData(k, n)
+      return
+    }
+    const epoch: i32 = toI32(this.tick / 200)
+    if (kind === K_HELLO) {
+      if (n < 32) {
+        return
+      }
+      const nonce: u64 = get64(this.rbuf, 1)
+      const key: u64 = this.addrHash(this.from, 0)
+      this.small[0] = toU8(K_CHALLENGE)
+      put64(this.small, 1, nonce)
+      put64(this.small, 9, this.cookie(key, nonce, epoch))
+      this.reply(k, 17)
+      return
+    }
+    if (kind === K_CONNECT) {
+      if (n < 17) {
+        return
+      }
+      const nonce: u64 = get64(this.rbuf, 1)
+      const ck: u64 = get64(this.rbuf, 9)
+      const key: u64 = this.addrHash(this.from, 0)
+      if (ck !== this.cookie(key, nonce, epoch) && ck !== this.cookie(key, nonce, epoch - 1)) {
+        return
+      }
+      // a resent CONNECT: answer with the session it already has
+      let l: i32 = -1
+      for (let i: i32 = 0; i < this.hw; i++) {
+        const st: i32 = this.state[i]
+        if ((st === ST_CONNECTED || st === ST_JOINED) && this.addrKey[i] === key && this.nonce[i] === nonce && this.sameAddr(i)) {
+          l = i
+          break
+        }
+      }
+      if (l < 0) {
+        l = this.open(k, key, nonce)
+        if (l < 0) {
+          return
+        }
+      }
+      this.small[0] = toU8(K_ACCEPT)
+      put64(this.small, 1, nonce)
+      put32(this.small, 9, this.sess[l])
+      this.reply(k, 13)
+      return
+    }
+    if (kind === K_BYE) {
+      if (n < 5) {
+        return
+      }
+      const l: i32 = this.slotOf(get32(this.rbuf, 1))
+      if (l >= 0) {
+        this.close(l)
+      }
+    }
+  }
+
+  /** The local slot of a session this worker holds from this address, or -1. */
+  slotOf(session: u32): i32 {
+    const g: i32 = toI32(session & 0xffff)
+    const l: i32 = g - this.me * this.cap
+    if (l < 0 || l >= this.cap) {
+      return -1
+    }
+    const st: i32 = this.state[l]
+    if ((st !== ST_CONNECTED && st !== ST_JOINED) || this.sess[l] !== session || !this.sameAddr(l)) {
+      return -1
+    }
+    return l
+  }
+
+  open(k: i32, key: u64, nonce: u64): i32 {
+    if (this.freeN === 0) {
+      return -1
+    }
+    this.freeN = this.freeN - 1
+    const l: i32 = this.freeList[this.freeN]
+    if (l >= this.hw) {
+      this.hw = l + 1
+    }
+    const g: i32 = this.me * this.cap + l
+    let gen: i32 = (this.gen[l] + 1) & 0xffff
+    if (gen === 0) {
+      gen = 1
+    }
+    this.gen[l] = gen
+    this.sess[l] = (toU32(gen) << 16) | toU32(g)
+    this.state[l] = ST_CONNECTED
+    this.sock[l] = k
+    for (let i: i32 = 0; i < 18; i++) {
+      this.addr[l * 18 + i] = this.from[i]
+    }
+    this.addrKey[l] = key
+    this.nonce[l] = nonce
+    this.since[l] = this.tick
+    this.lastRx[l] = this.tick
+    this.recvNext[l] = 1
+    this.relNext[l] = 1
+    this.relHead[l] = 0
+    this.relCount[l] = 0
+    this.relOpen[l] = -1
+    this.overflow[l] = 0
+    this.dx[l] = 0
+    this.dy[l] = 0
+    this.moveSeq[l] = 0
+    this.flags[l] = 0
+    this.lastUse[l] = -1000
+    this.balance[l] = 0
+    const base: i32 = l * this.wpo
+    for (let i: i32 = 0; i < this.wpo; i++) {
+      this.vis[base + i] = 0
+    }
+    for (let i: i32 = 0; i < this.spo; i++) {
+      this.vsum[l * this.spo + i] = 0
+    }
+    return l
+  }
+
+  /** Drop a session: its slot is held empty for QUARANTINE ticks. */
+  close(l: i32): void {
+    const st: i32 = this.state[l]
+    if (st !== ST_CONNECTED && st !== ST_JOINED) {
+      return
+    }
+    // give back its reliable chunks
+    while (this.relCount[l] > 0) {
+      this.chFree[this.chFreeN] = this.relQ[l * RELQ + this.relHead[l]]
+      this.chFreeN = this.chFreeN + 1
+      this.relHead[l] = (this.relHead[l] + 1) % RELQ
+      this.relCount[l] = this.relCount[l] - 1
+    }
+    if (this.relOpen[l] >= 0) {
+      this.chFree[this.chFreeN] = this.relOpen[l]
+      this.chFreeN = this.chFreeN + 1
+      this.relOpen[l] = -1
+    }
+    this.state[l] = ST_QUARANTINE
+    this.quarUntil[l] = this.tick + QUARANTINE
+  }
+
+  onData(k: i32, n: i32): void {
+    if (n < DATA_HDR) {
+      return
+    }
+    const l: i32 = this.slotOf(get32(this.rbuf, 1))
+    if (l < 0) {
+      return
+    }
+    this.lastRx[l] = this.tick
+    // acks: everything below `ack` has arrived
+    const ack: u32 = get32(this.rbuf, 5)
+    while (this.relCount[l] > 0) {
+      const c: i32 = this.relQ[l * RELQ + this.relHead[l]]
+      if (this.chSeq[c] >= ack) {
+        break
+      }
+      this.chFree[this.chFreeN] = c
+      this.chFreeN = this.chFreeN + 1
+      this.relHead[l] = (this.relHead[l] + 1) % RELQ
+      this.relCount[l] = this.relCount[l] - 1
+    }
+    const nrel: i32 = get16(this.rbuf, 19)
+    let p: i32 = DATA_HDR
+    for (let r: i32 = 0; r < nrel; r++) {
+      if (p + REL_HDR > n) {
+        return
+      }
+      const seq: u32 = get32(this.rbuf, p)
+      const len: i32 = get16(this.rbuf, p + 4)
+      p = p + REL_HDR
+      if (p + len > n) {
+        return
+      }
+      if (seq === this.recvNext[l]) {
+        this.recvNext[l] = seq + 1
+        if (!this.frames(l, p, p + len)) {
+          this.close(l)
+          return
+        }
+      }
+      p = p + len
+    }
+  }
+
+  /** The client frames in `rbuf[p, end)`; false for a malformed core frame. */
+  frames(l: i32, p0: i32, end: i32): boolean {
+    let p: i32 = p0
+    while (p < end) {
+      if (p + 2 > end) {
+        return false
+      }
+      const len: i32 = get16(this.rbuf, p)
+      if (len === 0 || p + 2 + len > end) {
+        return false
+      }
+      const op: i32 = toI32(this.rbuf[p + 2])
+      const a: i32 = p + 3
+      const plen: i32 = len - 1
+      p = p + 2 + len
+      if (op >= EXT_FIRST) {
+        continue
+      }
+      if (this.state[l] !== ST_JOINED) {
+        if (op !== C_HELLO || plen < 1 || toI32(this.rbuf[a]) + 1 !== plen) {
+          return false
+        }
+        this.join(l, a + 1, plen - 1)
+        continue
+      }
+      if (op === C_MOVE) {
+        if (plen !== 12) {
+          return false
+        }
+        const seq: u32 = get32(this.rbuf, a)
+        const x: f32 = getF32(this.rbuf, a + 4)
+        const y: f32 = getF32(this.rbuf, a + 8)
+        const len2: f32 = x * x + y * y
+        const ln: f32 = toF32(Math.sqrt(toF64(len2)))
+        if (ln > toF32(1e-6) && ln < toF32(1e30)) {
+          this.dx[l] = x / ln
+          this.dy[l] = y / ln
+        } else {
+          this.dx[l] = 0
+          this.dy[l] = 0
+        }
+        this.moveSeq[l] = seq
+      } else if (op === C_USE) {
+        if (plen !== 4) {
+          return false
+        }
+        this.onUse(l, get32(this.rbuf, a))
+      } else if (op === C_LAYER) {
+        if (plen !== 5) {
+          return false
+        }
+        const layer: i32 = toI32(this.rbuf[a + 4])
+        if (layer !== 0) {
+          this.reject(l, C_LAYER, 16)
+        }
+      } else if (op === C_HELLO) {
+        if (plen < 1 || toI32(this.rbuf[a]) + 1 !== plen) {
+          return false
+        }
+        this.reject(l, C_HELLO, 1)
+      } else {
+        return false
+      }
+    }
+    return true
+  }
+
+  join(l: i32, at: i32, n: i32): void {
+    // the name: letters, digits, space, _ - . (others dropped), trimmed, at most 16 bytes
+    let m: i32 = 0
+    const nb: i32 = l * NAME_MAX
+    let ok: boolean = true
+    for (let i: i32 = 0; i < n; i++) {
+      const c: i32 = toI32(this.rbuf[at + i])
+      const keep: boolean = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 32 || c === 95 || c === 45 || c === 46
+      if (!keep) {
+        continue
+      }
+      if (c === 32 && m === 0) {
+        continue
+      }
+      if (m >= NAME_MAX) {
+        ok = false
+        break
+      }
+      this.nameBytes[nb + m] = toU8(c)
+      m = m + 1
+    }
+    while (m > 0 && toI32(this.nameBytes[nb + m - 1]) === 32) {
+      m = m - 1
+    }
+    if (!ok || m === 0) {
+      // "pilot" and the slot's global index
+      const s: string = `pilot${this.me * this.cap + l}`
+      m = 0
+      for (let i: i32 = 0; i < toI32(s.length) && i < NAME_MAX; i++) {
+        this.nameBytes[nb + i] = toU8(s.charCodeAt(i))
+        m = m + 1
+      }
+    }
+    this.nameLen[l] = toU8(m)
+    const g: i32 = this.me * this.cap + l
+    // publish the name before the player first appears in a position
+    const rec: u8[] = this.nameIn
+    put32(rec, 0, this.sess[l])
+    rec[4] = toU8(m)
+    for (let i: i32 = 0; i < m; i++) {
+      rec[5 + i] = this.nameBytes[nb + i]
+    }
+    this.region.write(this.lay.name(g), rec, 0, NAME_REC)
+
+    this.state[l] = ST_JOINED
+    this.px[l] = toF32(toF64(100) + toF64(9800) * this.rng.f64())
+    this.py[l] = toF32(toF64(100) + toF64(9800) * this.rng.f64())
+    // WELCOME id, tick, x, y, name
+    const f: i32 = this.frameAt(l, S_WELCOME, 4 + 4 + 4 + 4 + 1 + m)
+    if (f < 0) {
+      return
+    }
+    put32(this.chBuf, f, this.sess[l])
+    put32(this.chBuf, f + 4, toU32(this.tick))
+    putF32(this.chBuf, f + 8, this.px[l])
+    putF32(this.chBuf, f + 12, this.py[l])
+    this.chBuf[f + 16] = toU8(m)
+    for (let i: i32 = 0; i < m; i++) {
+      this.chBuf[f + 17 + i] = this.nameBytes[nb + i]
+    }
+    this.hotspotTo(l)
+  }
+
+  onUse(l: i32, seq: u32): void {
+    if (this.tick - this.lastUse[l] < USE_COOLDOWN) {
+      this.reject(l, C_USE, 15)
+      return
+    }
+    this.lastUse[l] = this.tick
+    const r: i32 = toI32(this.rng.next() % 1000)
+    const o: i32 = useOutcome(r)
+    this.balance[l] = this.balance[l] + useReward(o)
+    const f: i32 = this.frameAt(l, S_RESULT, 4 + 2 + 8)
+    if (f < 0) {
+      return
+    }
+    put32(this.chBuf, f, seq)
+    put16(this.chBuf, f + 4, o)
+    put64(this.chBuf, f + 6, this.balance[l])
+  }
+
+  reject(l: i32, op: i32, reason: i32): void {
+    const f: i32 = this.frameAt(l, S_REJECT, 2)
+    if (f < 0) {
+      return
+    }
+    this.chBuf[f] = toU8(op)
+    this.chBuf[f + 1] = toU8(reason)
+  }
+
+  hotspotTo(l: i32): void {
+    const f: i32 = this.frameAt(l, S_HOTSPOT, 16)
+    if (f < 0) {
+      return
+    }
+    put32(this.chBuf, f, toU32(this.tick))
+    putF32(this.chBuf, f + 4, toF32(this.hot.x))
+    putF32(this.chBuf, f + 8, toF32(this.hot.y))
+    putF32(this.chBuf, f + 12, toF32(HOT_RADIUS))
+  }
+
+  // ------------------------------------------------------------ reliable lane
+
+  /** Seal player `l`'s open chunk as the next reliable message. */
+  seal(l: i32): boolean {
+    const c: i32 = this.relOpen[l]
+    if (c < 0) {
+      return true
+    }
+    this.relOpen[l] = -1
+    if (this.relCount[l] >= RELQ) {
+      this.chFree[this.chFreeN] = c
+      this.chFreeN = this.chFreeN + 1
+      return false
+    }
+    const seq: u32 = this.relNext[l]
+    this.relNext[l] = seq + 1
+    this.chSeq[c] = seq
+    this.chSent[c] = -1
+    const o: i32 = c * CHUNK
+    put32(this.chBuf, o, seq)
+    put16(this.chBuf, o + 4, this.chLen[c])
+    this.relQ[l * RELQ + (this.relHead[l] + this.relCount[l]) % RELQ] = c
+    this.relCount[l] = this.relCount[l] + 1
+    return true
+  }
+
+  /**
+   * Room for one frame of `plen` payload bytes in player `l`'s open chunk,
+   * header written: the offset in chBuf where its payload goes, or -1 when the
+   * player's backlog is full (the player is then dropped at the next tick).
+   */
+  frameAt(l: i32, op: i32, plen: i32): i32 {
+    const fl: i32 = 3 + plen
+    let c: i32 = this.relOpen[l]
+    if (c >= 0 && this.chLen[c] + fl > REL_MAX) {
+      if (!this.seal(l)) {
+        this.overflow[l] = 1
+        return -1
+      }
+      c = -1
+    }
+    if (c < 0) {
+      if (this.chFreeN === 0 || this.relCount[l] >= RELQ) {
+        this.overflow[l] = 1
+        return -1
+      }
+      this.chFreeN = this.chFreeN - 1
+      c = this.chFree[this.chFreeN]
+      this.chLen[c] = 0
+      this.relOpen[l] = c
+    }
+    const o: i32 = c * CHUNK + REL_HDR + this.chLen[c]
+    put16(this.chBuf, o, fl - 2)
+    this.chBuf[o + 2] = toU8(op)
+    this.chLen[c] = this.chLen[c] + fl
+    return o + 3
+  }
+
+  // ------------------------------------------------------------ the tick
+
+  /** Phase A: move own players and publish their positions. */
+  phaseA(): void {
+    const par: i32 = this.tick & 1
+    const po: u8[] = this.posOut
+    for (let l: i32 = 0; l < this.hw; l++) {
+      const o: i32 = l * POS_REC
+      const st: i32 = this.state[l]
+      if (st === ST_JOINED) {
+        const ddx: f32 = this.dx[l]
+        const ddy: f32 = this.dy[l]
+        if (ddx !== 0 || ddy !== 0) {
+          this.px[l] = stepAxis(this.px[l], ddx)
+          this.py[l] = stepAxis(this.py[l], ddy)
+        }
+        put32(po, o, this.sess[l])
+        putF32(po, o + 4, this.px[l])
+        putF32(po, o + 8, this.py[l])
+        po[o + 12] = this.flags[l]
+        po[o + 13] = 1
+      } else {
+        // keep the id of a slot in quarantine, so viewers can name it in LEAVE
+        if (st === ST_FREE) {
+          put32(po, o, 0)
+        } else {
+          put32(po, o, this.sess[l])
+        }
+        po[o + 13] = 0
+      }
+    }
+    this.region.write(this.lay.pos(par, this.me * this.cap), po, 0, this.hw * POS_REC)
+    this.region.storeI32(HDR_HW + 8 * this.me, this.hw, RELEASE)
+  }
+
+  barrier(): void {
+    const target: i32 = (this.tick + 1) * this.lay.workers
+    const v: i32 = this.region.addI32(HDR_ARRIVED, 1, SEQ_CST) + 1
+    if (v >= target) {
+      this.region.wake(HDR_ARRIVED, 1000)
+      return
+    }
+    let cur: i32 = v
+    let spins: i32 = 0
+    while (cur < target) {
+      if (spins < 200) {
+        spins = spins + 1
+      } else {
+        this.region.waitI32(HDR_ARRIVED, cur, 20)
+      }
+      cur = this.region.loadI32(HDR_ARRIVED, ACQUIRE)
+    }
+  }
+
+  /** Read every worker's positions into the world arrays and bucket them. */
+  gather(): void {
+    const par: i32 = this.tick & 1
+    const cap: i32 = this.cap
+    const st: i32[] = this.bstart
+    for (let b: i32 = 0; b <= BUCKETS; b++) {
+      st[b] = 0
+    }
+    for (let j: i32 = 0; j < this.lay.workers; j++) {
+      const hw: i32 = this.region.loadI32(HDR_HW + 8 * j, ACQUIRE)
+      // slots past a worker's high-water mark were never written: clear them
+      for (let l: i32 = hw; l < this.whw[j]; l++) {
+        this.walive[j * cap + l] = 0
+        this.wid[j * cap + l] = 0
+      }
+      this.whw[j] = hw
+      if (hw === 0) {
+        continue
+      }
+      this.region.read(this.lay.pos(par, j * cap), this.posIn, j * cap * POS_REC, hw * POS_REC)
+      for (let l: i32 = 0; l < hw; l++) {
+        const g: i32 = j * cap + l
+        const o: i32 = g * POS_REC
+        const id: u32 = get32(this.posIn, o)
+        this.wid[g] = id
+        const alive: u8 = this.posIn[o + 13]
+        this.walive[g] = alive
+        if (alive === 0) {
+          continue
+        }
+        const x: f32 = getF32(this.posIn, o + 4)
+        const y: f32 = getF32(this.posIn, o + 8)
+        this.wx[g] = x
+        this.wy[g] = y
+        this.wfl[g] = this.posIn[o + 12]
+        const b: i32 = ((g & 3) * GRID + cellOf(y)) * GRID + cellOf(x)
+        st[b + 1] = st[b + 1] + 1
+        if (this.nameCacheId[g] !== id) {
+          this.region.read(this.lay.name(g), this.nameCache, g * NAME_REC, NAME_REC)
+          this.nameCacheId[g] = id
+        }
+      }
+    }
+    // inclusive prefix sums: st[b + 1] is the end of bucket b, then a
+    // scatter from the back leaves st[b] at bucket b's start
+    for (let b: i32 = 0; b < BUCKETS; b++) {
+      st[b + 1] = st[b + 1] + st[b]
+    }
+    const total: i32 = st[BUCKETS]
+    const pin: u8[] = this.posIn
+    const grec: u8[] = this.grec
+    const gxa: f32[] = this.gx
+    const gya: f32[] = this.gy
+    const gsl: i32[] = this.gslot
+    for (let j: i32 = this.lay.workers - 1; j >= 0; j--) {
+      for (let l: i32 = this.whw[j] - 1; l >= 0; l--) {
+        const g: i32 = j * cap + l
+        if (this.walive[g] === 0) {
+          continue
+        }
+        const x: f32 = this.wx[g]
+        const y: f32 = this.wy[g]
+        const b: i32 = ((g & 3) * GRID + cellOf(y)) * GRID + cellOf(x)
+        const at: i32 = uncheckedGet(st, b + 1) - 1
+        uncheckedSet(st, b + 1, at)
+        uncheckedSet(gxa, at, x)
+        uncheckedSet(gya, at, y)
+        uncheckedSet(gsl, at, g)
+        // a STATE record is the first 13 bytes of the position record
+        copyBytes(grec, at * 13, pin, g * POS_REC, 13)
+      }
+    }
+    // now st[b + 1] is bucket b's start; shift down so st[b] is
+    for (let b: i32 = 0; b < BUCKETS; b++) {
+      st[b] = st[b + 1]
+    }
+    st[BUCKETS] = total
+  }
+
+  /** Phase B: every own player's view, packed and sent. */
+  phaseB(): void {
+    const hotMoved: boolean = this.tick > 0 && this.tick % HOT_EVERY === 0
+    for (let l: i32 = 0; l < this.hw; l++) {
+      const st: i32 = this.state[l]
+      if (st === ST_QUARANTINE) {
+        if (this.tick >= this.quarUntil[l]) {
+          this.state[l] = ST_FREE
+          this.freeList[this.freeN] = l
+          this.freeN = this.freeN + 1
+        }
+        continue
+      }
+      if (st === ST_FREE) {
+        continue
+      }
+      if (this.tick - this.lastRx[l] > TIMEOUT_TICKS) {
+        this.close(l)
+        continue
+      }
+      if (st !== ST_JOINED) {
+        continue
+      }
+      if (hotMoved) {
+        this.hotspotTo(l)
+      }
+      this.view(l)
+      if (this.overflow[l] !== 0 || !this.seal(l)) {
+        this.close(l)
+        continue
+      }
+      this.send(l)
+    }
+    this.flushAll()
+    // the high-water mark falls back past freed slots at the end
+    while (this.hw > 0 && this.state[this.hw - 1] === ST_FREE) {
+      this.hw = this.hw - 1
+    }
+  }
+
+  infoTo(l: i32, g: i32): void {
+    const nc: i32 = g * NAME_REC
+    const m: i32 = toI32(this.nameCache[nc + 4])
+    const f: i32 = this.frameAt(l, S_INFO, 4 + 1 + m)
+    if (f < 0) {
+      return
+    }
+    put32(this.chBuf, f, this.wid[g])
+    this.chBuf[f + 4] = toU8(m)
+    for (let i: i32 = 0; i < m; i++) {
+      this.chBuf[f + 5 + i] = this.nameCache[nc + 5 + i]
+    }
+  }
+
+  view(l: i32): void {
+    const NEAR2: f32 = 2500
+    const AOI2: f32 = 22500
+    const KEEP2: f32 = 24025
+    const self: i32 = this.me * this.cap + l
+    const x: f32 = this.px[l]
+    const y: f32 = this.py[l]
+    const due: i32 = this.tick & 3
+    const base: i32 = l * this.wpo
+    const sbase: i32 = l * this.spo
+    this.tok = this.tok + 1
+    if (this.tok > 2000000000) {
+      this.tok = 1
+      for (let i: i32 = 0; i < this.gs; i++) {
+        this.stamp[i] = 0
+      }
+    }
+    const tok: i32 = this.tok
+    const st: i32[] = this.bstart
+    const gxa: f32[] = this.gx
+    const gya: f32[] = this.gy
+    const gsl: i32[] = this.gslot
+    const vis: u64[] = this.vis
+    const vsum: u64[] = this.vsum
+    const stamp: i32[] = this.stamp
+    const emit: i32[] = this.emit
+    let en: i32 = 0
+    // near: every phase, within 50
+    {
+      const r0: i32 = cellOf(y - 50)
+      const r1: i32 = cellOf(y + 50)
+      const c0: i32 = cellOf(x - 50)
+      const c1: i32 = cellOf(x + 50)
+      for (let ph: i32 = 0; ph < 4; ph++) {
+        for (let r: i32 = r0; r <= r1; r++) {
+          const kb: i32 = (ph * GRID + r) * GRID
+          const a: i32 = uncheckedGet(st, kb + c0)
+          const b: i32 = uncheckedGet(st, kb + c1 + 1)
+          for (let k: i32 = a; k < b; k++) {
+            const ex: f32 = uncheckedGet(gxa, k) - x
+            const ey: f32 = uncheckedGet(gya, k) - y
+            if (ex * ex + ey * ey > NEAR2) {
+              continue
+            }
+            const g: i32 = uncheckedGet(gsl, k)
+            if (g === self) {
+              continue
+            }
+            const wi: i32 = base + (g >> 6)
+            const bit: u64 = toU64(1) << toU64(g & 63)
+            const word: u64 = uncheckedGet(vis, wi)
+            if ((word & bit) === toU64(0)) {
+              uncheckedSet(vis, wi, word | bit)
+              const si: i32 = sbase + (g >> 12)
+              uncheckedSet(vsum, si, uncheckedGet(vsum, si) | (toU64(1) << toU64((g >> 6) & 63)))
+              this.infoTo(l, g)
+            }
+            if (ph === due) {
+              uncheckedSet(stamp, g, tok)
+            }
+            uncheckedSet(emit, en, k)
+            en = en + 1
+          }
+        }
+      }
+    }
+    // far: the due phase, past 50, within 150 (155 for one in view)
+    {
+      const r0: i32 = cellOf(y - 155)
+      const r1: i32 = cellOf(y + 155)
+      const c0: i32 = cellOf(x - 155)
+      const c1: i32 = cellOf(x + 155)
+      for (let r: i32 = r0; r <= r1; r++) {
+        const kb: i32 = (due * GRID + r) * GRID
+        const a: i32 = uncheckedGet(st, kb + c0)
+        const b: i32 = uncheckedGet(st, kb + c1 + 1)
+        for (let k: i32 = a; k < b; k++) {
+          const ex: f32 = uncheckedGet(gxa, k) - x
+          const ey: f32 = uncheckedGet(gya, k) - y
+          const d2: f32 = ex * ex + ey * ey
+          if (d2 <= NEAR2 || d2 > KEEP2) {
+            continue
+          }
+          const g: i32 = uncheckedGet(gsl, k)
+          const wi: i32 = base + (g >> 6)
+          const bit: u64 = toU64(1) << toU64(g & 63)
+          const word: u64 = uncheckedGet(vis, wi)
+          if ((word & bit) === toU64(0)) {
+            if (d2 > AOI2) {
+              continue
+            }
+            uncheckedSet(vis, wi, word | bit)
+            const si: i32 = sbase + (g >> 12)
+            uncheckedSet(vsum, si, uncheckedGet(vsum, si) | (toU64(1) << toU64((g >> 6) & 63)))
+            this.infoTo(l, g)
+          }
+          uncheckedSet(stamp, g, tok)
+          uncheckedSet(emit, en, k)
+          en = en + 1
+        }
+      }
+    }
+    this.emitN = en
+    // leaves: the due phase's slots in view that were not stamped; only the
+    // words the summary marks as holding anyone
+    let ln: i32 = 0
+    const leaves: u32[] = this.leaves
+    const mask: u64 = PHASE_MASK << toU64(due)
+    for (let si: i32 = 0; si < this.spo; si++) {
+      let sw: u64 = uncheckedGet(vsum, sbase + si)
+      let swNew: u64 = sw
+      while (sw !== toU64(0)) {
+        const sb: i32 = Math.ctz64(sw)
+        sw = sw & (sw - toU64(1))
+        const i: i32 = si * 64 + sb
+        const wv0: u64 = uncheckedGet(vis, base + i)
+        let w: u64 = wv0 & mask
+        let wv: u64 = wv0
+        while (w !== toU64(0)) {
+          const b: i32 = Math.ctz64(w)
+          w = w & (w - toU64(1))
+          const g: i32 = i * 64 + b
+          if (uncheckedGet(stamp, g) !== tok) {
+            wv = wv & ~(toU64(1) << toU64(b))
+            uncheckedSet(leaves, ln, this.wid[g])
+            ln = ln + 1
+          }
+        }
+        if (wv !== wv0) {
+          uncheckedSet(vis, base + i, wv)
+          if (wv === toU64(0)) {
+            swNew = swNew & ~(toU64(1) << toU64(sb))
+          }
+        }
+      }
+      uncheckedSet(vsum, sbase + si, swNew)
+    }
+    this.leavesN = ln
+    // LEAVE frames, at most 300 ids each
+    let i: i32 = 0
+    while (i < ln) {
+      let n: i32 = ln - i
+      if (n > 300) {
+        n = 300
+      }
+      const f: i32 = this.frameAt(l, S_LEAVE, 6 + 4 * n)
+      if (f < 0) {
+        return
+      }
+      put32(this.chBuf, f, toU32(this.tick))
+      put16(this.chBuf, f + 4, n)
+      for (let q: i32 = 0; q < n; q++) {
+        put32(this.chBuf, f + 6 + 4 * q, leaves[i + q])
+      }
+      i = i + n
+    }
+  }
+
+  /** Pack player `l`'s tick: reliable messages, STATE, TICK_END; one GSO send. */
+  send(l: i32): void {
+    if (this.ob + SEG * 512 > OUT_CAP) {
+      this.flushAll()
+    }
+    const out: u8[] = this.out
+    const b: i32 = this.ob
+    let seg: i32 = 0
+    let o: i32 = this.dataHeader(l, 0)
+    let nrel: i32 = 0
+    // reliable messages: new ones, and resends of the unacked
+    const qb: i32 = l * RELQ
+    let resends: i32 = 0
+    for (let q: i32 = 0; q < this.relCount[l]; q++) {
+      const c: i32 = this.relQ[qb + (this.relHead[l] + q) % RELQ]
+      const sent: i32 = this.chSent[c]
+      if (sent >= 0) {
+        if (this.tick - sent < RESEND_TICKS || resends >= RESEND_MAX) {
+          continue
+        }
+        resends = resends + 1
+        this.resentBytes = this.resentBytes + toI64(REL_HDR + this.chLen[c])
+      }
+      this.chSent[c] = this.tick
+      const sz: i32 = REL_HDR + this.chLen[c]
+      if (o + sz > b + (seg + 1) * SEG) {
+        put16(out, b + seg * SEG + 19, nrel)
+        this.pad(o, b + (seg + 1) * SEG)
+        seg = seg + 1
+        o = this.dataHeader(l, seg)
+        nrel = 0
+      }
+      copyBytes(out, o, this.chBuf, c * CHUNK, sz)
+      o = o + sz
+      nrel = nrel + 1
+    }
+    put16(out, b + seg * SEG + 19, nrel)
+    // STATE records
+    let e: i32 = 0
+    while (e < this.emitN) {
+      let room: i32 = toI32((b + (seg + 1) * SEG - o - 9) / 13)
+      if (room < 1) {
+        this.pad(o, b + (seg + 1) * SEG)
+        seg = seg + 1
+        o = this.dataHeader(l, seg)
+        room = toI32((SEG - DATA_HDR - 9) / 13)
+      }
+      let n: i32 = this.emitN - e
+      if (n > room) {
+        n = room
+      }
+      put16(out, o, 1 + 4 + 2 + 13 * n)
+      out[o + 2] = toU8(S_STATE)
+      put32(out, o + 3, toU32(this.tick))
+      put16(out, o + 7, n)
+      o = o + 9
+      const grec: u8[] = this.grec
+      const emit: i32[] = this.emit
+      for (let q: i32 = 0; q < n; q++) {
+        copyBytes(out, o, grec, uncheckedGet(emit, e + q) * 13, 13)
+        o = o + 13
+      }
+      e = e + n
+    }
+    // TICK_END
+    if (o + 21 > b + (seg + 1) * SEG) {
+      this.pad(o, b + (seg + 1) * SEG)
+      seg = seg + 1
+      o = this.dataHeader(l, seg)
+    }
+    put16(out, o, 19)
+    out[o + 2] = toU8(S_TICK_END)
+    put32(out, o + 3, toU32(this.tick))
+    put32(out, o + 7, this.moveSeq[l])
+    putF32(out, o + 11, this.px[l])
+    putF32(out, o + 15, this.py[l])
+    out[o + 19] = this.flags[l]
+    out[o + 20] = 0
+    o = o + 21
+    const nseg: i32 = seg + 1
+    for (let s: i32 = 0; s < nseg; s++) {
+      out[b + s * SEG + 18] = toU8(nseg)
+    }
+    // queue on the socket's batch: messages of at most GSO_MAX segments each
+    const k: i32 = this.sock[l]
+    if (this.bN[k] + toI32(nseg / GSO_MAX) + 1 > BATCH) {
+      this.flush(k)
+    }
+    const at: i32 = l * 18
+    let s0: i32 = 0
+    while (s0 < nseg) {
+      let n: i32 = nseg - s0
+      if (n > GSO_MAX) {
+        n = GSO_MAX
+      }
+      const from: i32 = b + s0 * SEG
+      const to: i32 = s0 + n === nseg ? o : b + (s0 + n) * SEG
+      const m: i32 = k * BATCH + this.bN[k]
+      this.bOff[m] = from
+      this.bLen[m] = to - from
+      this.bAddr[m] = at
+      this.bSeg[m] = n > 1 ? SEG : 0
+      this.bN[k] = this.bN[k] + 1
+      s0 = s0 + n
+    }
+    this.ob = b + nseg * SEG
+    this.sentBytes = this.sentBytes + toI64(o - b)
+    this.sentDgrams = this.sentDgrams + toI64(nseg)
+  }
+
+  pad(from: i32, to: i32): void {
+    for (let i: i32 = from; i < to; i++) {
+      this.out[i] = 0
+    }
+  }
+
+  dataHeader(l: i32, seg: i32): i32 {
+    const o: i32 = this.ob + seg * SEG
+    const out: u8[] = this.out
+    out[o] = toU8(K_DATA)
+    put32(out, o + 1, this.sess[l])
+    put32(out, o + 5, this.recvNext[l])
+    put32(out, o + 9, toU32(this.tick))
+    put32(out, o + 13, this.relNext[l])
+    out[o + 17] = toU8(seg)
+    out[o + 18] = 0
+    put16(out, o + 19, 0)
+    return o + DATA_HDR
+  }
+
+  /**
+   * Hands socket `k`'s queued messages to the kernel, sendmmsg by sendmmsg. A
+   * message the kernel refuses (a full send buffer) is dropped, as a lost
+   * datagram would be: the clients' reliable lane and the next tick recover.
+   */
+  flush(k: i32): void {
+    const n: i32 = this.bN[k]
+    const base: i32 = k * BATCH
+    let i: i32 = 0
+    while (i < n) {
+      // the batch arrays are read from slot `base + i`: copy down so the call starts at 0
+      if (i > 0 || base > 0) {
+        for (let j: i32 = 0; j < n - i; j++) {
+          this.sOff[j] = this.bOff[base + i + j]
+          this.sLen[j] = this.bLen[base + i + j]
+          this.sAddr[j] = this.bAddr[base + i + j]
+          this.sSeg[j] = this.bSeg[base + i + j]
+        }
+        const r: Result<i32, i32> = udpSendBatch(this.fds[k], this.out, this.sOff, this.sLen, this.addr, this.sAddr, this.sSeg, n - i)
+        i = i + (r.ok ? (r.value > 0 ? r.value : 1) : 1)
+      } else {
+        const r: Result<i32, i32> = udpSendBatch(this.fds[k], this.out, this.bOff, this.bLen, this.addr, this.bAddr, this.bSeg, n)
+        i = i + (r.ok ? (r.value > 0 ? r.value : 1) : 1)
+      }
+    }
+    this.bN[k] = 0
+  }
+
+  /** Sends every socket's batch; the output buffer is free again after. */
+  flushAll(): void {
+    for (let k: i32 = 0; k < toI32(this.fds.length); k++) {
+      this.flush(k)
+    }
+    this.ob = 0
+  }
+
+  // ------------------------------------------------------------ the loop
+
+  run(): void {
+    this.t0 = this.region.loadI64(HDR_T0, ACQUIRE)
+    let lastLog: i32 = 0
+    while (true) {
+      const deadline: i64 = this.t0 + toI64(this.tick) * TICK_NS
+      while (true) {
+        const now: i64 = monotonicNanos()
+        if (now >= deadline) {
+          break
+        }
+        const ms: i32 = toI32((deadline - now + 999999) / 1000000)
+        const n: i32 = pollWait(this.loop, this.ready, ms)
+        if (n > 0) {
+          this.drain()
+        }
+      }
+      this.drain()
+      const td: i64 = monotonicNanos()
+      this.phaseA()
+      const ta: i64 = monotonicNanos()
+      this.barrier()
+      const tb: i64 = monotonicNanos()
+      if (td - deadline > this.maxDrain) {
+        this.maxDrain = td - deadline
+      }
+      if (ta - td > this.maxA) {
+        this.maxA = ta - td
+      }
+      if (tb - ta > this.maxWait) {
+        this.maxWait = tb - ta
+      }
+      this.gather()
+      const tg: i64 = monotonicNanos()
+      this.phaseB()
+      const te: i64 = monotonicNanos()
+      if (te - tg > this.maxViews) {
+        this.maxViews = te - tg
+      }
+      if (tb - deadline > this.maxLate) {
+        this.maxLate = tb - deadline
+      }
+      if (this.tick - lastLog >= 100) {
+        lastLog = this.tick
+        let joined: i32 = 0
+        for (let l: i32 = 0; l < this.hw; l++) {
+          if (this.state[l] === ST_JOINED) {
+            joined = joined + 1
+          }
+        }
+        console.error(`w${this.me} t${this.tick} players ${joined} gather ${(tg - tb) / 1000}us views ${(te - tg) / 1000}us late ${(tb - deadline) / 1000}us bytes/tick ${this.sentBytes / 100} dgrams/tick ${this.sentDgrams / 100} resent/tick ${this.resentBytes / 100} maxViews ${this.maxViews / 1000}us maxLate ${this.maxLate / 1000}us drainEnd ${this.maxDrain / 1000}us phaseA ${this.maxA / 1000}us barrier ${this.maxWait / 1000}us`)
+        this.maxDrain = 0
+        this.maxA = 0
+        this.maxWait = 0
+        this.resentBytes = 0
+        this.maxViews = 0
+        this.maxLate = 0
+        this.sentBytes = 0
+        this.sentDgrams = 0
+      }
+      this.tick = this.tick + 1
+      // the hotspot moves before anything of the new period is sent, joins included
+      if (this.tick % HOT_EVERY === 0) {
+        this.hot.advance()
+      }
+    }
+  }
+}
