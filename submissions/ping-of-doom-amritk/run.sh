@@ -6,4 +6,4 @@ set -euo pipefail
 cd "$(dirname "$0")"
 export PORT="${PORT:-7000}"
 export HOTSPOT_SEED="${HOTSPOT_SEED:-1}"
-exec ./bin/starfall
+exec ./bin/ping-of-doom

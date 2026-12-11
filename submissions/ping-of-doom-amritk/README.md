@@ -1,9 +1,13 @@
-# Starfall (working title): a Nish entry
+# Ping of Doom: a Nish entry
 
-**Status: server experiment, game to come.** The server speaks the core contract
-([docs/CORE.md](../../docs/CORE.md), [docs/PROTOCOL.md](../../docs/PROTOCOL.md)) on the open map
-and passes `tide-bot --mode check`. There is no game layer and no real browser client yet:
-`web/index.html` is a placeholder, and the folder name is a placeholder until the game has a name.
+A boss-rush MMO. Once a minute the ground rumbles, a world boss lands somewhere on the map with a
+catchphrase and a screen shake, and the whole server runs at it. The boss rides the challenge's
+seeded hotspot: about 30 s of running and about 30 s of fighting before the next one lands.
+
+**Status: server done, game to come.** The server (formerly the working title Starfall) speaks
+the core contract ([docs/CORE.md](../../docs/CORE.md), [docs/PROTOCOL.md](../../docs/PROTOCOL.md))
+on the open map and passes `tide-bot --mode check`. The bosses and the browser client are next:
+`web/index.html` is a placeholder.
 
 - **Language:** [Nish](https://github.com/amritk/nish), a TypeScript-syntax language compiled
   ahead of time to native code through LLVM. Nish 0.64.0 is pinned in `install.sh`.
@@ -14,7 +18,7 @@ and passes `tide-bot --mode check`. There is no game layer and no real browser c
 
 ```bash
 sudo ./install.sh                 # clang-18, Node 22, nish@0.64.0 into /opt/nish
-./build.sh                        # -> bin/starfall
+./build.sh                        # -> bin/ping-of-doom
 HOTSPOT_SEED=42 PORT=7000 ./run.sh
 # from the repo root, in another shell:
 ./target/release/tide-bot --port 7000 --seed 42 --mode check
@@ -31,7 +35,7 @@ perf symbols.
 ## Server design
 
 ```
-supervisor (main.ts) ── creates shm region "starfall-<port>", stores t0, preforks W workers
+supervisor (main.ts) ── creates shm region "ping-of-doom-<port>", stores t0, preforks W workers
    │
    ├─ worker 0 ── owns ports 7000, 7008 ─┐
    ├─ worker 1 ── owns ports 7001, 7009 ─┤   shared region: per-worker position records
@@ -111,6 +115,18 @@ players, against a 12.5 Gbps NIC and the load generator's 100 KB/s-per-player li
 c6in.2xlarge should top out near **21–22k**, and the tie-breaks (tick jitter p99, then bytes per
 player) will probably decide placings. Those are where the remaining work is.
 
+## Development tools
+
+- `dev/core-check.sh` diffs `src/core.ts` against the referee's own code (`crates/common`) for
+  the same seeds: the hotspot path, splitmix64, movement as f32 bits and the USE table. It
+  needs cargo; it is not part of the build.
+- `spike/ramp.sh tidepool|nish` runs a server pinned to `SERVER_CPUS` (default `0-3,16-19`) under
+  a `tide-bot` ramp on `BOT_CPUS` (default `4-15,20-31`), and writes the ramp report, both logs and
+  the server's CPU use to `results/`. Run `ops/tune-linux.sh` as root first.
+- `spike/gso.sh` measures `udpSendBatch` with GSO from 1, 2, 4 and 8 pinned processes. On
+  loopback the kernel never splits GSO segments, so this measures the syscall path, not NIC
+  segmentation.
+
 ## Upstreamed to Nish for this entry
 
 All landed in Nish 0.62–0.64 and are used here:
@@ -141,7 +157,7 @@ The prompts are in `../../../mmo-nish-prompts.md` in the author's workspace, whi
   - Run `tide-bot --mode check` first.
   - Then `tide-bot --mode ramp --start 22000 --step 1000 --step-secs 60`, with the server under
     `taskset -c 0-3,16-19` and the bot on the rest.
-  - Kill the server with `pkill -x starfall`, not `pkill -f`: `-f` matches the shell running the
+  - Kill the server with `pkill -x ping-of-doom`, not `pkill -f`: `-f` matches the shell running the
     script and kills it too.
   - For profiles: `perf record -F 499 -e cycles:u -p <pids>`, then `perf report --sort srcline` on a `-g` build.
 - **Open ideas:**

@@ -60,11 +60,11 @@ export const main = (): i32 => {
   const cap: i32 = envInt("CAP", 4096)
   const port: i32 = envInt("PORT", 7000)
   const lay = new Layout(workers, cap)
-  const name: string = `starfall-${port}`
+  const name: string = `ping-of-doom-${port}`
 
   if (worker < 0) {
     if (workers < 1 || workers > 16 || cap < 64 || cap % 64 !== 0 || workers * cap > 65536) {
-      console.error(`starfall: WORKERS ${workers} x CAP ${cap} must be at most 16 x a multiple of 64, 65536 slots in all`)
+      console.error(`ping-of-doom: WORKERS ${workers} x CAP ${cap} must be at most 16 x a multiple of 64, 65536 slots in all`)
       return 1
     }
     const stale = unlinkRegion(name)
@@ -73,27 +73,27 @@ export const main = (): i32 => {
     }
     const made = createRegion(name, lay.bytes)
     if (made.isErr()) {
-      console.error(`starfall: region ${name}: ${made.error.message}`)
+      console.error(`ping-of-doom: region ${name}: ${made.error.message}`)
       return 1
     }
     const region = made.value
     region.storeI64(HDR_T0, monotonicNanos() + toI64(300000000), RELEASE)
     region.storeI32(HDR_READY, 1, RELEASE)
-    console.error(`starfall: ${workers} workers x ${cap} slots on UDP ${port}-${port + 15}, seed ${envU64("HOTSPOT_SEED", toU64(1))}`)
+    console.error(`ping-of-doom: ${workers} workers x ${cap} slots on UDP ${port}-${port + 15}, seed ${envU64("HOTSPOT_SEED", toU64(1))}`)
     const cfg = new PreforkConfig()
     cfg.workers = workers
     cfg.restart = false
     const r: i32 = preforkWith(args, cfg)
     const gone = unlinkRegion(name)
     if (gone.isErr()) {
-      console.error(`starfall: unlink ${name}: ${gone.error.message}`)
+      console.error(`ping-of-doom: unlink ${name}: ${gone.error.message}`)
     }
     return r === -1 ? 0 : 1
   }
 
   const opened = openRegion(name)
   if (opened.isErr()) {
-    console.error(`starfall worker ${worker}: region ${name}: ${opened.error.message}`)
+    console.error(`ping-of-doom worker ${worker}: region ${name}: ${opened.error.message}`)
     return 1
   }
   const cfg = new Config()
