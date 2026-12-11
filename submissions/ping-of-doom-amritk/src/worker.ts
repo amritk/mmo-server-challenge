@@ -21,7 +21,7 @@ import { monotonicNanos } from "nish:process"
 import { copyBytes } from "nish/bytes"
 import { uncheckedGet, uncheckedSet } from "nish:unsafe"
 import { ACQUIRE, RELEASE, SEQ_CST, SharedRegion } from "nish/sync/shm"
-import { GOLDEN, HOT_EVERY, HOT_RADIUS, HotspotPath, mix64, SplitMix, stepAxis, TICK_NS, USE_COOLDOWN, useOutcome, useReward } from "./core"
+import { GOLDEN, HOT_EVERY, HOT_RADIUS, HotspotPath, mix64, moveLength, SplitMix, stepAxis, TICK_NS, USE_COOLDOWN, useOutcome, useReward } from "./core"
 import { HDR_ARRIVED, HDR_HW, HDR_T0, Layout, NAME_MAX, NAME_REC, POS_REC } from "./shared"
 
 // Datagram kinds (docs/PROTOCOL.md).
@@ -628,9 +628,8 @@ export class Worker {
         const seq: u32 = get32(this.rbuf, a)
         const x: f32 = getF32(this.rbuf, a + 4)
         const y: f32 = getF32(this.rbuf, a + 8)
-        const len2: f32 = x * x + y * y
-        const ln: f32 = toF32(Math.sqrt(toF64(len2)))
-        if (ln > toF32(1e-6) && ln < toF32(1e30)) {
+        const ln: f32 = moveLength(x, y)
+        if (ln > toF32(0)) {
           this.dx[l] = x / ln
           this.dy[l] = y / ln
         } else {

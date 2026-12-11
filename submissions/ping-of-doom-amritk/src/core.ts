@@ -112,3 +112,17 @@ export const stepAxis = (p: f32, d: f32): f32 => {
   }
   return q
 }
+
+/**
+ * The length a MOVE direction is divided by, or 0 when it means stop: as
+ * `unit_dir` in crates/common/src/core.rs, `sqrt(dx² + dy²)` in f32, used only
+ * when it is above 1e-6 and finite.
+ */
+export const moveLength = (dx: f32, dy: f32): f32 => {
+  const ln: f32 = toF32(Math.sqrt(toF64(dx * dx + dy * dy)))
+  // NaN and infinity both fail `ln - ln === 0`
+  if (ln > toF32(1e-6) && ln - ln === toF32(0)) {
+    return ln
+  }
+  return 0
+}

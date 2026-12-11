@@ -1,0 +1,11 @@
+# Development only, not part of the entry's build: prints the referee's own
+# answers (crates/common) for src/core-check.ts to be diffed against.
+[package]
+name = "core-check-rs"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+tide = { path = "../../../../crates/common" }
+
+[workspace]
