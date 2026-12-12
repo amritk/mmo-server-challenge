@@ -71,14 +71,14 @@ stages:
         content: Send bosses and adds as STATE records with reserved ids from 0xFFFF0000 — see Boss loop
         status: completed
       - id: game-flags
-        content: Encode class, ghost, HP quarter and action into the STATE flags byte — see Flags byte
+        content: Encode class, ghost, HP quarter and action into the STATE flags byte — see Flags byte (ghost, HP quarter and action done; class waits on the class pick)
         status: in_progress
       - id: game-damage
         content: Map USE outcomes to damage, keep RESULT balance as Glory, size boss HP adaptively to land the kill near tick 1,000 of the period — see Boss loop
         status: completed
       - id: game-mechanics
-        content: Add boss phases, telegraphed AoE rings, player HP, ghosts and revive, MVP broadcast — see Boss loop
-        status: pending
+        content: Add boss phases, telegraphed AoE rings, player HP, ghosts and revive, MVP broadcast — see Boss loop (done without adds; phases set the ring rate; ghosts also revive after 15 s)
+        status: completed
       - id: game-roster
         content: Write the roster — 12 bosses with names, titles, catchphrases and escape taunts, drawn per period from the seed — in src/bosses.ts (a Nish module the wasm client can import, instead of data/bosses.json) — see Boss roster
         status: completed

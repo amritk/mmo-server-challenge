@@ -22,8 +22,8 @@ import { copyBytes } from "nish/bytes"
 import { uncheckedGet, uncheckedSet } from "nish:unsafe"
 import { ACQUIRE, RELEASE, SEQ_CST, SharedRegion } from "nish/sync/shm"
 import { GOLDEN, HOT_EVERY, HOT_RADIUS, HotspotPath, mix64, moveLength, SplitMix, stepAxis, TICK_NS, USE_COOLDOWN, useOutcome, useReward } from "./core"
-import { HDR_ARRIVED, HDR_DMG, HDR_HW, HDR_T0, Layout, NAME_MAX, NAME_REC, POS_REC } from "./shared"
-import { Boss, BOSS_REACH, EV_ESCAPE, EV_KILL, EV_RUMBLE, EV_SPAWN, useDamage } from "./boss"
+import { HDR_ARRIVED, HDR_DMG, HDR_HW, HDR_MVP, HDR_T0, Layout, MVP_N, NAME_MAX, NAME_REC, POS_REC } from "./shared"
+import { Boss, BOSS_REACH, ENRAGE_AT, EV_ESCAPE, EV_KILL, EV_RESOLVE, EV_RING, EV_RUMBLE, EV_SPAWN, RING_MAX, useDamage } from "./boss"
 import { bossKind, bossName } from "./bosses"
 
 // Datagram kinds (docs/PROTOCOL.md).
@@ -73,10 +73,22 @@ const X_BOSS: i32 = 0xa1
 const X_HIT: i32 = 0xa3
 const X_BOSS_END: i32 = 0xa4
 const X_RUMBLE: i32 = 0xa5
+const X_RING: i32 = 0xa2
+const X_ME: i32 = 0xa6
 /** The unreliable BOSS frame goes out every this many ticks (4 Hz). */
 const BOSS_EVERY: i32 = 5
 /** How long a USE's attack pose shows in the flags byte. */
 const ACT_TICKS: i32 = 10
+const HP_MAX: i32 = 100
+const RING_HURT: i32 = 34
+const RING_HURT_ENRAGED: i32 = 50
+/** A ghost revives this long after falling, or at the next boss if sooner. */
+const GHOST_TICKS: i32 = 300
+/** Players within this distance of a ring's centre are told about it. */
+const RING_SEE: f32 = 700
+// the low bits of a player's flags: bit 2 ghost, bits 3-4 HP quarter
+const FL_GHOST: i32 = 4
+const LOW32: u64 = 0xffffffff
 
 // Session states.
 const ST_FREE: i32 = 0
@@ -269,6 +281,19 @@ export class Worker {
   actUntil: i32[]
   /** grec's record index of the boss: one past every player's. */
   bossRec: i32
+  hp: i32[]
+  /** The tick a ghost revives on, or 0 while alive. */
+  ghostUntil: i32[]
+  /** Set when a player's HP changed and they have not been told. */
+  hpDirty: u8[]
+  /** The ring number that last hurt each player, for their ME frame. */
+  hurtBy: i32[]
+  /** This worker's top fighters this period: local slots, -1 when empty. */
+  top: i32[]
+  /** The whole server's top fighters at the boss's end: ids and damage. */
+  mvpId: u32[]
+  mvpDmg: u32[]
+  mvpN: i32 = 0
 
   constructor(cfg: Config, lay: Layout, region: SharedRegion) {
     this.cfg = cfg
@@ -353,6 +378,16 @@ export class Worker {
     this.fightDmg = new Array<u32>(cap)
     this.bossSeen = new Array<u32>(cap)
     this.actUntil = new Array<i32>(cap)
+    this.hp = new Array<i32>(cap)
+    this.ghostUntil = new Array<i32>(cap)
+    this.hpDirty = new Array<u8>(cap)
+    this.hurtBy = new Array<i32>(cap)
+    this.top = new Array<i32>(MVP_N)
+    for (let i: i32 = 0; i < MVP_N; i++) {
+      this.top[i] = -1
+    }
+    this.mvpId = new Array<u32>(MVP_N)
+    this.mvpDmg = new Array<u32>(MVP_N)
 
     this.wpo = toI32(gs / 64)
     this.vis = new Array<u64>(cap * this.wpo)
@@ -548,7 +583,11 @@ export class Worker {
     this.dx[l] = 0
     this.dy[l] = 0
     this.moveSeq[l] = 0
-    this.flags[l] = 0
+    this.hp[l] = HP_MAX
+    this.ghostUntil[l] = 0
+    this.hpDirty[l] = 0
+    this.hurtBy[l] = 0
+    this.flags[l] = toU8(3 << 3)
     this.lastUse[l] = -1000
     this.balance[l] = 0
     this.fightDmg[l] = 0
@@ -788,7 +827,7 @@ export class Worker {
     this.flags[l] = toU8((toI32(this.flags[l]) & 0x1f) | (act << 5))
     this.actUntil[l] = this.tick + ACT_TICKS
     const b: Boss = this.boss
-    if (!b.alive()) {
+    if (!b.alive() || this.ghostUntil[l] !== 0) {
       return
     }
     const ex: f32 = this.px[l] - b.x
@@ -799,6 +838,7 @@ export class Worker {
     const d: i32 = useDamage(o)
     this.dmgOut = this.dmgOut + toI64(d)
     this.fightDmg[l] = this.fightDmg[l] + toU32(d)
+    this.rank(l)
     const h: i32 = this.frameAt(l, X_HIT, 4 + 2 + 4)
     if (h < 0) {
       return
@@ -806,6 +846,75 @@ export class Worker {
     put32(this.chBuf, h, seq)
     put16(this.chBuf, h + 4, d)
     put32(this.chBuf, h + 6, this.fightDmg[l])
+  }
+
+  /** Move player `l` into this worker's top fighters if their damage now earns it. */
+  rank(l: i32): void {
+    const top: i32[] = this.top
+    let at: i32 = -1
+    for (let i: i32 = 0; i < MVP_N; i++) {
+      if (top[i] === l) {
+        at = i
+      }
+    }
+    if (at < 0) {
+      const last: i32 = top[MVP_N - 1]
+      if (last >= 0 && this.fightDmg[last] >= this.fightDmg[l]) {
+        return
+      }
+      at = MVP_N - 1
+      top[at] = l
+    }
+    // bubble up
+    while (at > 0 && (top[at - 1] < 0 || this.fightDmg[top[at - 1]] < this.fightDmg[l])) {
+      top[at] = top[at - 1]
+      top[at - 1] = l
+      at = at - 1
+    }
+  }
+
+  /** Set player `l`'s HP, their ghost and HP-quarter flag bits, and mark them to be told. */
+  setHp(l: i32, hp: i32): void {
+    this.hp[l] = hp
+    let q: i32 = toI32(hp * 4 / HP_MAX)
+    if (q > 3) {
+      q = 3
+    }
+    const ghost: i32 = hp === 0 ? FL_GHOST : 0
+    this.flags[l] = toU8((toI32(this.flags[l]) & 0xe3) | ghost | (q << 3))
+    this.hpDirty[l] = 1
+  }
+
+  revive(l: i32): void {
+    this.ghostUntil[l] = 0
+    this.hurtBy[l] = 0
+    this.setHp(l, HP_MAX)
+  }
+
+  /** ME: u8 hp, u16 ring that hurt (0 for a revive), u32 the tick a ghost revives on (0 alive). */
+  meTo(l: i32): void {
+    this.hpDirty[l] = 0
+    const f: i32 = this.frameAt(l, X_ME, 1 + 2 + 4)
+    if (f < 0) {
+      return
+    }
+    this.chBuf[f] = toU8(this.hp[l])
+    put16(this.chBuf, f + 1, this.hurtBy[l] & 0xffff)
+    put32(this.chBuf, f + 3, toU32(this.ghostUntil[l]))
+  }
+
+  /** RING: u16 number, f32 x, f32 y, f32 radius, u32 the tick it hits. */
+  ringTo(l: i32, i: i32): void {
+    const b: Boss = this.boss
+    const f: i32 = this.frameAt(l, X_RING, 2 + 4 + 4 + 4 + 4)
+    if (f < 0) {
+      return
+    }
+    put16(this.chBuf, f, b.ringNo[i] & 0xffff)
+    putF32(this.chBuf, f + 2, b.ringX[i])
+    putF32(this.chBuf, f + 6, b.ringY[i])
+    putF32(this.chBuf, f + 10, b.ringR[i])
+    put32(this.chBuf, f + 14, toU32(b.ringAt[i]))
   }
 
   /** BOSS_SPAWN: u32 id, u8 kind, f32 x, f32 y, u32 endTick. */
@@ -822,15 +931,44 @@ export class Worker {
     put32(this.chBuf, f + 13, toU32((b.period + 1) * HOT_EVERY))
   }
 
-  /** BOSS_END: u32 id, u8 how (0 killed, 1 escaped), u32 tick. */
+  /**
+   * BOSS_END: u32 id, u8 how (0 killed, 1 escaped), u32 tick, then the top
+   * fighters: u8 n, n x (u32 id, u32 damage, u8 name length, name).
+   */
   bossEndTo(l: i32, how: i32): void {
-    const f: i32 = this.frameAt(l, X_BOSS_END, 4 + 1 + 4)
+    let plen: i32 = 4 + 1 + 4 + 1
+    for (let i: i32 = 0; i < this.mvpN; i++) {
+      plen = plen + 9 + this.mvpNameLen(i)
+    }
+    const f: i32 = this.frameAt(l, X_BOSS_END, plen)
     if (f < 0) {
       return
     }
     put32(this.chBuf, f, this.boss.id)
     this.chBuf[f + 4] = toU8(how)
     put32(this.chBuf, f + 5, toU32(this.tick))
+    this.chBuf[f + 9] = toU8(this.mvpN)
+    let o: i32 = f + 10
+    for (let i: i32 = 0; i < this.mvpN; i++) {
+      put32(this.chBuf, o, this.mvpId[i])
+      put32(this.chBuf, o + 4, this.mvpDmg[i])
+      const m: i32 = this.mvpNameLen(i)
+      this.chBuf[o + 8] = toU8(m)
+      const nc: i32 = toI32(this.mvpId[i] & toU32(0xffff)) * NAME_REC
+      for (let c: i32 = 0; c < m; c++) {
+        this.chBuf[o + 9 + c] = this.nameCache[nc + 5 + c]
+      }
+      o = o + 9 + m
+    }
+  }
+
+  /** The cached name length of top fighter `i`, or 0 when the cache holds someone else. */
+  mvpNameLen(i: i32): i32 {
+    const g: i32 = toI32(this.mvpId[i] & toU32(0xffff))
+    if (g >= this.gs || this.nameCacheId[g] !== this.mvpId[i]) {
+      return 0
+    }
+    return toI32(this.nameCache[g * NAME_REC + 4])
   }
 
   /** RUMBLE: u8 nextKind, f32 x, f32 y, u32 landTick: where the next boss lands. */
@@ -952,6 +1090,9 @@ export class Worker {
           this.actUntil[l] = 0
           this.flags[l] = toU8(toI32(this.flags[l]) & 0x1f)
         }
+        if (this.ghostUntil[l] !== 0 && this.tick >= this.ghostUntil[l]) {
+          this.revive(l)
+        }
         const ddx: f32 = this.dx[l]
         const ddy: f32 = this.dy[l]
         if (ddx !== 0 || ddy !== 0) {
@@ -976,6 +1117,14 @@ export class Worker {
     this.region.write(this.lay.pos(par, this.me * this.cap), po, 0, this.hw * POS_REC)
     this.region.storeI32(HDR_HW + 8 * this.me, this.hw, RELEASE)
     this.region.storeI64(HDR_DMG + 8 * (16 * par + this.me), this.dmgOut, RELEASE)
+    for (let i: i32 = 0; i < MVP_N; i++) {
+      const l: i32 = this.top[i]
+      let v: i64 = 0
+      if (l >= 0 && this.state[l] === ST_JOINED) {
+        v = (toI64(this.fightDmg[l]) << toI64(32)) | toI64(this.sess[l])
+      }
+      this.region.storeI64(HDR_MVP + 8 * (3 * (16 * par + this.me) + i), v, RELEASE)
+    }
   }
 
   barrier(): void {
@@ -1087,22 +1236,106 @@ export class Worker {
     const before: i32 = b.period
     this.bossEv = b.update(this.tick, all, this.hot.x, this.hot.y)
     if (b.period !== before) {
+      // a new boss: fights start over and every ghost rises
+      for (let i: i32 = 0; i < MVP_N; i++) {
+        this.top[i] = -1
+      }
       for (let l: i32 = 0; l < this.hw; l++) {
         this.fightDmg[l] = 0
+        if (this.state[l] === ST_JOINED && (this.ghostUntil[l] !== 0 || this.hp[l] < HP_MAX)) {
+          this.revive(l)
+        }
       }
+    }
+    if ((this.bossEv & EV_RESOLVE) !== 0) {
+      this.resolveRings()
+    }
+    if ((this.bossEv & (EV_KILL | EV_ESCAPE)) !== 0) {
+      this.mergeMvp(par)
     }
     if ((this.bossEv & EV_RUMBLE) !== 0) {
       this.hot.peek()
     }
     if (this.me === 0 && (this.bossEv & (EV_SPAWN | EV_KILL | EV_ESCAPE)) !== 0) {
       const what: string = (this.bossEv & EV_KILL) !== 0 ? "killed" : ((this.bossEv & EV_ESCAPE) !== 0 ? "escaped" : "landed")
-      console.error(`boss t${this.tick} ${bossName(b.kind)} ${what} at ${toI32(b.x)},${toI32(b.y)}: damage ${b.dmg} of ${b.maxHp}`)
+      console.error(`boss t${this.tick} ${bossName(b.kind)} ${what} at ${toI32(b.x)},${toI32(b.y)}: damage ${b.dmg} of ${b.maxHp}, rings ${b.ringSeq}`)
+      for (let i: i32 = 0; i < this.mvpN && (this.bossEv & EV_SPAWN) === 0; i++) {
+        console.error(`  mvp ${i + 1}: id ${this.mvpId[i]} damage ${this.mvpDmg[i]}`)
+      }
     }
     const o: i32 = this.bossRec * 13
     put32(this.grec, o, b.id)
     putF32(this.grec, o + 4, b.x)
     putF32(this.grec, o + 8, b.y)
     this.grec[o + 12] = b.flags
+  }
+
+  /** Hurt this worker's players standing in the rings that hit this tick. */
+  resolveRings(): void {
+    const b: Boss = this.boss
+    const hurt: i32 = this.tick % HOT_EVERY >= ENRAGE_AT ? RING_HURT_ENRAGED : RING_HURT
+    for (let i: i32 = 0; i < RING_MAX; i++) {
+      if (b.ringAt[i] !== this.tick) {
+        continue
+      }
+      const cx: f32 = b.ringX[i]
+      const cy: f32 = b.ringY[i]
+      const r2: f32 = b.ringR[i] * b.ringR[i]
+      for (let l: i32 = 0; l < this.hw; l++) {
+        if (this.state[l] !== ST_JOINED || this.ghostUntil[l] !== 0) {
+          continue
+        }
+        const ex: f32 = this.px[l] - cx
+        const ey: f32 = this.py[l] - cy
+        if (ex * ex + ey * ey > r2) {
+          continue
+        }
+        let hp: i32 = this.hp[l] - hurt
+        if (hp <= 0) {
+          hp = 0
+          this.ghostUntil[l] = this.tick + GHOST_TICKS
+        }
+        this.hurtBy[l] = b.ringNo[i]
+        this.setHp(l, hp)
+      }
+    }
+  }
+
+  /** The whole server's top fighters, from every worker's published three. */
+  mergeMvp(par: i32): void {
+    this.mvpN = 0
+    for (let j: i32 = 0; j < this.lay.workers; j++) {
+      for (let i: i32 = 0; i < MVP_N; i++) {
+        const v: i64 = this.region.loadI64(HDR_MVP + 8 * (3 * (16 * par + j) + i), ACQUIRE)
+        if (v === toI64(0)) {
+          continue
+        }
+        const id: u32 = toU32(toU64(v) & LOW32)
+        const d: u32 = toU32(v >> toI64(32))
+        if (d === toU32(0)) {
+          continue
+        }
+        // insert in order, highest damage first; ties keep the lower worker
+        let at: i32 = this.mvpN
+        while (at > 0 && this.mvpDmg[at - 1] < d) {
+          at = at - 1
+        }
+        if (at >= MVP_N) {
+          continue
+        }
+        let k: i32 = this.mvpN < MVP_N ? this.mvpN : MVP_N - 1
+        while (k > at) {
+          this.mvpId[k] = this.mvpId[k - 1]
+          this.mvpDmg[k] = this.mvpDmg[k - 1]
+          k = k - 1
+        }
+        this.mvpId[at] = id
+        this.mvpDmg[at] = d
+        if (this.mvpN < MVP_N) {
+          this.mvpN = this.mvpN + 1
+        }
+      }
+    }
   }
 
   /** Phase B: every own player's view, packed and sent. */
@@ -1146,6 +1379,17 @@ export class Worker {
         if ((ev & EV_RUMBLE) !== 0) {
           this.rumbleTo(l, rumbleKind)
         }
+        if ((ev & EV_RING) !== 0) {
+          const ri: i32 = this.boss.ringNew
+          const ex: f32 = this.px[l] - this.boss.ringX[ri]
+          const ey: f32 = this.py[l] - this.boss.ringY[ri]
+          if (ex * ex + ey * ey <= RING_SEE * RING_SEE) {
+            this.ringTo(l, ri)
+          }
+        }
+      }
+      if (this.hpDirty[l] !== 0) {
+        this.meTo(l)
       }
       this.view(l)
       if (this.overflow[l] !== 0 || !this.seal(l)) {

@@ -7,7 +7,10 @@ import { ROSTER } from './roster.js';
 // ------------------------------------------------------------ protocol
 const C = { HELLO: 1, MOVE: 2, USE: 3 };
 const S = { WELCOME: 0x81, STATE: 0x82, LEAVE: 0x83, INFO: 0x84, RESULT: 0x85, HOTSPOT: 0x86, TICK_END: 0x87, REJECT: 0x88 };
-const X = { BOSS_SPAWN: 0xa0, BOSS: 0xa1, HIT: 0xa3, BOSS_END: 0xa4, RUMBLE: 0xa5 };
+const X = { BOSS_SPAWN: 0xa0, BOSS: 0xa1, RING: 0xa2, HIT: 0xa3, BOSS_END: 0xa4, RUMBLE: 0xa5, ME: 0xa6 };
+const HP_MAX = 100;
+// F stops here: inside reach, outside the stomp (190) centred on the boss
+const PARK = 235;
 const BOSS_BASE = 0xffff0000;
 const REACH = 300;
 const TICK_MS = 50;
@@ -34,9 +37,9 @@ class R {
 // ------------------------------------------------------------ state
 let ws = null;
 let rx = new Uint8Array(0);
-const me = { id: 0, x: 5000, y: 5000, vx: 5000, vy: 5000, flags: 0, name: '', joined: false };
+const me = { id: 0, x: 5000, y: 5000, vx: 5000, vy: 5000, flags: 0, name: '', joined: false, hp: HP_MAX, reviveAt: 0 };
 // read by dev tests: a headless browser cannot see module scope
-window.__pod = { me, dir: () => dir };
+window.__pod = { me, dir: () => dir, rings: () => rings.size };
 let tick = 0;
 let tickAt = performance.now();
 const ents = new Map(); // id -> { x, y, vx, vy, flags, name, seen }
@@ -47,6 +50,7 @@ let rumble = null; // { kind, x, y, land }
 let glory = 0, fightDmg = 0, kills = 0;
 let moveSeq = 0, useSeq = 0, dir = [0, 0], lastUse = -1e9;
 const pops = []; // floating damage numbers
+const rings = new Map(); // number -> { x, y, r, at, from, boom }
 let shake = 0;
 
 const $ = (s) => document.querySelector(s);
@@ -113,7 +117,7 @@ function handle(op, r) {
     case S.REJECT: break;
     case X.BOSS_SPAWN: {
       boss.id = r.u32(); boss.kind = r.u8(); boss.x = r.f32(); boss.y = r.f32(); boss.end = r.u32();
-      boss.alive = true; boss.hp = 1000; boss.over = null; fightDmg = 0; rumble = null;
+      boss.alive = true; boss.hp = 1000; boss.over = null; fightDmg = 0; rumble = null; rings.clear();
       const b = ROSTER[boss.kind];
       banner(b.name, b.title, `“${b.spawn}”`, 4200);
       shake = 1;
@@ -133,11 +137,14 @@ function handle(op, r) {
     }
     case X.BOSS_END: {
       const id = r.u32(), how = r.u8(); r.u32();
+      const top = [];
+      if (r.p < r.end) { const n = r.u8(); for (let i = 0; i < n; i++) top.push({ id: r.u32(), dmg: r.u32(), name: r.str() }); }
       if (id !== boss.id) break;
       const b = ROSTER[boss.kind];
-      boss.alive = false; boss.over = how;
+      boss.alive = false; boss.over = how; rings.clear();
+      mvpCard(top, how);
       if (how === 0) {
-        kills++;
+        if (fightDmg > 0) kills++;
         banner(`${b.name} DEFEATED`, fightDmg > 0 ? `you dealt ${fightDmg.toLocaleString()} damage` : 'the crowd brought him down', '', 3800);
         feed(`<b>${esc(b.name)}</b> was defeated.`);
         shake = 0.7;
@@ -152,6 +159,29 @@ function handle(op, r) {
       shake = 0.35;
       banner('The ground rumbles...', `${ROSTER[rumble.kind].name} lands in 10 s`, 'follow the red arrow', 2600);
       feed(`Rumble! <b>${esc(ROSTER[rumble.kind].name)}</b> is coming.`);
+      break;
+    }
+    case X.RING: {
+      const no = r.u16(), x = r.f32(), y = r.f32(), rad = r.f32(), at = r.u32();
+      rings.set(no, { x, y, r: rad, at, from: tick, boom: 0 });
+      break;
+    }
+    case X.ME: {
+      const hp = r.u8(), by = r.u16(), revive = r.u32();
+      const was = me.hp;
+      me.hp = hp; me.reviveAt = revive;
+      if (hp < was) {
+        pops.push({ x: me.x, y: me.y, d: hp - was, t: 0, self: true });
+        shake = Math.max(shake, 0.45);
+        const el = $('#hurt'); el.style.transition = 'none'; el.style.opacity = '1';
+        requestAnimationFrame(() => { el.style.transition = 'opacity .6s'; el.style.opacity = '0'; });
+        if (hp === 0) {
+          banner('YOU FELL', `a ghost rises again in ${Math.round((revive - tick) / 20)} s, or when the next boss lands`, '', 3200);
+          feed('You fell. Ghosts deal no damage.');
+        }
+      } else if (was === 0 && hp > 0) {
+        feed('You rise again!');
+      }
       break;
     }
     default: break; // other extensions: not ours
@@ -182,7 +212,8 @@ let touchDir = null;
 let autoRun = false;
 const touchAt = (t) => {
   autoRun = false;
-  const dx = t.clientX - CW / 2, dy = t.clientY - CH / 2;
+  const [px, py] = iso(me.vx, me.vy); // the camera may lean off you
+  const dx = t.clientX - px, dy = t.clientY - py;
   const l = Math.hypot(dx, dy);
   touchDir = l < 24 ? null : [dx / l, dy / l];
   updateDir();
@@ -214,7 +245,7 @@ function steer() {
   if (!t) return;
   let dx = t.x - me.x, dy = t.y - me.y;
   const l = Math.hypot(dx, dy);
-  if (l < 120) { autoRun = false; updateDir(); return; }
+  if (l < (t === rumble ? 120 : PARK)) { autoRun = false; updateDir(); return; }
   dx = Math.round(dx / l * 50) / 50; dy = Math.round(dy / l * 50) / 50;
   if (dx !== dir[0] || dy !== dir[1]) { dir = [dx, dy]; send(new W(C.MOVE).u32(++moveSeq).f32(dx).f32(dy)); }
 }
@@ -238,6 +269,19 @@ function banner(big, sub, line, ms) {
   clearTimeout(bannerTimer);
   bannerTimer = setTimeout(() => el.classList.remove('on'), ms);
 }
+let mvpTimer = 0;
+function mvpCard(top, how) {
+  const el = $('#mvp');
+  if (top.length === 0) return;
+  el.querySelector('h3').textContent = how === 0 ? 'TOP DAMAGE' : 'TOP DAMAGE · HE GOT AWAY';
+  el.querySelector('.rows').innerHTML = top.map((t, i) =>
+    `<div class="row${t.id === me.id ? ' me' : ''}"><span>${['🥇', '🥈', '🥉'][i]} ${esc(t.name || names.get(t.id) || 'someone')}</span><b>${t.dmg.toLocaleString()}</b></div>`).join('');
+  const mine = top.findIndex((t) => t.id === me.id);
+  el.querySelector('.you').textContent = mine >= 0 ? 'That\'s you! Glory to the top three.' : fightDmg > 0 ? `you dealt ${fightDmg.toLocaleString()}` : '';
+  el.classList.add('on');
+  clearTimeout(mvpTimer);
+  mvpTimer = setTimeout(() => el.classList.remove('on'), 6500);
+}
 function feed(html) {
   const el = $('#feed');
   const d = document.createElement('div');
@@ -260,6 +304,11 @@ function hud() {
   }
   const d = Math.hypot(me.vx - boss.x, me.vy - boss.y);
   const range = boss.alive ? (d <= REACH ? '<b>in range</b>' : `${Math.round(d)} units away`) : '';
+  const hb = $('#hpbar');
+  hb.querySelector('.fill').style.width = `${me.hp}%`;
+  hb.classList.toggle('low', me.hp <= 34);
+  hb.querySelector('.v').textContent = me.hp === 0 ? `ghost · ${Math.max(0, Math.ceil((me.reviveAt - tick) / 20))}s` : `${me.hp}`;
+  $('#ghostveil').style.display = me.joined && me.hp === 0 ? 'block' : 'none';
   $('#stats').innerHTML = `Glory <b>${glory.toLocaleString()}</b> · damage this fight <b>${fightDmg.toLocaleString()}</b> · kills <b>${kills}</b><br>${range}`;
 }
 
@@ -268,14 +317,14 @@ function resize() {
   DPR = Math.min(devicePixelRatio || 1, 2);
   CW = innerWidth; CH = innerHeight;
   canvas.width = CW * DPR; canvas.height = CH * DPR;
-  // fit about 170 units of view radius across the shorter side
-  K = Math.max(1.4, Math.min(CW / 2 / 1.414 / 170, CH / 1.414 / 170) * 1.25);
+  // fit the boss's whole reach (300 units) plus a margin around you
+  K = Math.max(1.0, Math.min(CW / 2 / 1.414 / 290, CH / 1.414 / 290) * 1.1);
 }
 addEventListener('resize', resize);
 resize();
 
 const hash = (n) => { n = Math.imul(n ^ (n >>> 16), 0x45d9f3b); n = Math.imul(n ^ (n >>> 16), 0x45d9f3b); return (n ^ (n >>> 16)) >>> 0; };
-let camX = 5000, camY = 5000;
+let camX = 5000, camY = 5000, camLean = 0;
 const iso = (x, y) => [CW / 2 + (x - camX - (y - camY)) * K, CH / 2 + (x - camX + (y - camY)) * K * 0.5];
 
 function ground() {
@@ -327,6 +376,19 @@ function ring(x, y, rad, color, width, dash) {
 function player(e, self) {
   const [sx, sy] = iso(e.vx, e.vy);
   const s = K * (self ? 1.15 : 1);
+  const ghost = (e.flags & 4) !== 0;
+  if (ghost) {
+    // a pale, floating wisp
+    ctx.save();
+    ctx.globalAlpha = self ? 0.75 : 0.35;
+    const f = Math.sin(performance.now() / 260 + (e.id % 7)) * 2 * s;
+    ctx.fillStyle = '#bcd0ff';
+    ctx.beginPath(); ctx.arc(sx, sy - 16 * s + f, 4 * s, Math.PI, 0); ctx.lineTo(sx + 4 * s, sy - 6 * s + f);
+    ctx.lineTo(sx + 1.5 * s, sy - 8 * s + f); ctx.lineTo(sx - 1.5 * s, sy - 6 * s + f); ctx.lineTo(sx - 4 * s, sy - 8 * s + f); ctx.closePath(); ctx.fill();
+    ctx.restore();
+    if (self) { ctx.fillStyle = '#bcd0ff'; ctx.font = `700 ${Math.max(11, 4 * K)}px system-ui`; ctx.textAlign = 'center'; ctx.fillText(me.name, sx, sy - 24 * s); }
+    return;
+  }
   ctx.fillStyle = 'rgba(0,0,0,.35)';
   ctx.beginPath(); ctx.ellipse(sx, sy, 5 * s, 2.5 * s, 0, 0, 7); ctx.fill();
   const hue = self ? 48 : hash(e.id) % 360;
@@ -341,6 +403,12 @@ function player(e, self) {
     ctx.strokeStyle = act === 3 ? '#ff4dff' : act === 2 ? '#ffcf5a' : '#e8e4f4';
     ctx.lineWidth = Math.max(1.5, 1.2 * s);
     ctx.beginPath(); ctx.moveTo(sx + 3 * s, sy - 9 * s); ctx.lineTo(sx + 3 * s + lean * 2 + 5 * s, sy - 18 * s + lean); ctx.stroke();
+  }
+  const q = (e.flags >> 3) & 3;
+  if (!self && q < 3) {
+    // hurt: a small bar over their head
+    ctx.fillStyle = '#000'; ctx.fillRect(sx - 6 * s, sy - 23 * s, 12 * s, 2 * s);
+    ctx.fillStyle = q === 0 ? '#e0452b' : '#ffb347'; ctx.fillRect(sx - 6 * s, sy - 23 * s, 12 * s * (q + 1) / 4, 2 * s);
   }
   if (self) {
     ctx.fillStyle = '#fff'; ctx.font = `700 ${Math.max(11, 4 * K)}px system-ui`; ctx.textAlign = 'center';
@@ -394,6 +462,38 @@ function drawBoss(now) {
   }
 }
 
+// AoE telegraphs: a red disc that fills from the middle until it hits, then a flash
+function drawRings(now) {
+  const ft = tick + Math.min(1, (now - tickAt) / TICK_MS);
+  let inside = false;
+  for (const [no, g] of rings) {
+    const [sx, sy] = iso(g.x, g.y);
+    const rx = g.r * K * 1.414, ry = g.r * K * 0.707;
+    if (ft >= g.at) {
+      if (g.boom === 0) { g.boom = now; if (Math.hypot(me.x - g.x, me.y - g.y) < g.r + 200) shake = Math.max(shake, 0.3); }
+      const t = (now - g.boom) / 450;
+      if (t > 1) { rings.delete(no); continue; }
+      ctx.fillStyle = `rgba(255,190,120,${0.55 * (1 - t)})`;
+      ctx.beginPath(); ctx.ellipse(sx, sy, rx * (1 + t * 0.15), ry * (1 + t * 0.15), 0, 0, 7); ctx.fill();
+      continue;
+    }
+    const p = Math.max(0, Math.min(1, (ft - g.from) / Math.max(1, g.at - g.from)));
+    ctx.fillStyle = 'rgba(255,40,60,.16)';
+    ctx.beginPath(); ctx.ellipse(sx, sy, rx, ry, 0, 0, 7); ctx.fill();
+    ctx.fillStyle = `rgba(255,40,60,${0.18 + 0.25 * p})`;
+    ctx.beginPath(); ctx.ellipse(sx, sy, rx * p, ry * p, 0, 0, 7); ctx.fill();
+    ctx.strokeStyle = `rgba(255,70,90,${0.6 + 0.4 * Math.sin(now / 70)})`; ctx.lineWidth = 2.5;
+    ctx.beginPath(); ctx.ellipse(sx, sy, rx, ry, 0, 0, 7); ctx.stroke();
+    if (Math.hypot(me.x - g.x, me.y - g.y) <= g.r) inside = true;
+  }
+  if (inside && me.hp > 0) {
+    const [sx, sy] = iso(me.vx, me.vy);
+    ctx.fillStyle = '#ff4d5e'; ctx.font = `900 ${Math.max(14, 5 * K)}px system-ui`; ctx.textAlign = 'center';
+    ctx.lineWidth = 3; ctx.strokeStyle = '#000';
+    ctx.strokeText('MOVE!', sx, sy - 30 * K); ctx.fillText('MOVE!', sx, sy - 30 * K);
+  }
+}
+
 function arrowTo(x, y, color, label) {
   const [tx, ty] = iso(x, y);
   if (tx > 40 && tx < CW - 40 && ty > 90 && ty < CH - 40) return;
@@ -431,7 +531,11 @@ function frame(now) {
     e.vx += (e.x - e.vx) * f; e.vy += (e.y - e.vy) * f;
     if (e.swing > 0) e.swing = Math.max(0, e.swing - dt * 3);
   }
-  camX = me.vx; camY = me.vy;
+  // in a fight, lean the camera toward the boss so both stay on screen
+  let lean = 0;
+  if (boss.id !== 0 && boss.alive) { const d = Math.hypot(boss.x - me.vx, boss.y - me.vy); if (d < 700) lean = 0.4 * Math.min(1, (700 - d) / 200); }
+  camLean += (lean - camLean) * f * 0.25;
+  camX = me.vx + (boss.x - me.vx) * camLean; camY = me.vy + (boss.y - me.vy) * camLean;
   steer();
   ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
   if (shake > 0) {
@@ -446,6 +550,7 @@ function frame(now) {
     const p = 0.5 + 0.5 * Math.sin(now / 120);
     ring(rumble.x, rumble.y, 60 + 30 * p, `rgba(255,61,0,${0.3 + 0.4 * p})`, 4);
   }
+  drawRings(now);
   // y-sorted: players and the boss, by depth (x + y)
   const list = [];
   for (const [id, e] of ents) if (id < BOSS_BASE) list.push([e.vx + e.vy, () => player(e, false)]);
@@ -464,9 +569,10 @@ function frame(now) {
     ctx.font = `900 ${Math.round(14 * big)}px system-ui`; ctx.textAlign = 'center';
     ctx.lineWidth = 3; ctx.strokeStyle = '#000';
     const y = sy - 70 * K - p.t * 50;
-    const txt = p.d >= 150 ? `MYTHIC ${p.d}!` : `${p.d}`;
-    ctx.strokeText(txt, sx, y);
-    ctx.fillStyle = p.d >= 150 ? '#ff4dff' : p.d >= 40 ? '#ff9f1a' : p.d >= 5 ? '#ffcf5a' : '#fff';
+    const txt = p.self ? `${p.d}` : p.d >= 150 ? `MYTHIC ${p.d}!` : `${p.d}`;
+    ctx.strokeText(txt, sx, p.self ? sy - 30 * K - p.t * 40 : y);
+    ctx.fillStyle = p.self ? '#ff3b4e' : p.d >= 150 ? '#ff4dff' : p.d >= 40 ? '#ff9f1a' : p.d >= 5 ? '#ffcf5a' : '#fff';
+    if (p.self) { ctx.fillText(txt, sx, sy - 30 * K - p.t * 40); ctx.globalAlpha = 1; continue; }
     ctx.fillText(txt, sx, y);
     ctx.globalAlpha = 1;
   }

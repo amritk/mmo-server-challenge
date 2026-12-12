@@ -19,8 +19,8 @@ Each 60 s hotspot period (`[1200k, 1200(k+1))`) has one boss, standing on the ho
 | Bits | Player (`STATE`, `TICK_END`) | Boss (`STATE`) |
 |---|---|---|
 | 0–1 | class (not yet used: 0) | phase: 0 above 2/3 HP, 1 above 1/3, 2 below, 3 dead |
-| 2 | ghost (not yet used) | enraged (period tick ≥ 1,140) |
-| 3–4 | HP quarter (not yet used) | HP quarter, 0–3 |
+| 2 | ghost: at 0 HP, deals no damage | enraged (period tick ≥ 1,140) |
+| 3–4 | HP quarter, 0–3 (100 HP is 3) | HP quarter, 0–3 |
 | 5–7 | action for 10 ticks after a USE: 1 attack, 2 crit (rare, epic), 3 mega-crit (legendary, mythic) | 0 |
 
 ## Server to client
@@ -29,11 +29,13 @@ Each 60 s hotspot period (`[1200k, 1200(k+1))`) has one boss, standing on the ho
 |---|---|---|---|---|
 | `0xA0` | `BOSS_SPAWN` | reliable | `u32 id, u8 kind, f32 x, f32 y, u32 endTick` | everyone at period start; to a player on join |
 | `0xA1` | `BOSS` | unreliable, before `TICK_END` | `u32 id, u8 flags, u16 hpPermille` | everyone, every 5th tick (4 Hz) |
+| `0xA2` | `RING` | reliable | `u16 number, f32 x, f32 y, f32 radius, u32 hitTick` | to players within 700 units of its centre, when it is drawn |
 | `0xA3` | `HIT` | reliable | `u32 useSeq, u16 damage, u32 fightDamage` | to you, when your USE hit the boss |
-| `0xA4` | `BOSS_END` | reliable | `u32 id, u8 how (0 killed, 1 escaped), u32 tick` | everyone, on the kill or at period tick 1,199 |
+| `0xA4` | `BOSS_END` | reliable | `u32 id, u8 how (0 killed, 1 escaped), u32 tick, u8 n, n × (u32 id, u32 damage, u8 nameLen, name)` | everyone, on the kill or at period tick 1,199; the n ≤ 3 top fighters of the whole server |
 | `0xA5` | `RUMBLE` | reliable | `u8 nextKind, f32 x, f32 y, u32 landTick` | everyone at period tick 1,000: where the next boss lands |
+| `0xA6` | `ME` | reliable | `u8 hp, u16 ring (0 for a revive), u32 reviveTick (0 alive)` | to you, when your HP changes |
 
-Planned: `0xA2 RING`, `0xA4` MVP, `0xA8 CHAT`, `0xB0 CLASS` (client to server).
+Planned: `0xA8 CHAT`, `0xB0 CLASS` (client to server).
 
 ## Damage
 
@@ -48,3 +50,24 @@ period, from the seed), moving at most 25% per step. If he is alive at tick 1,19
 Every worker process computes the same boss: each publishes its damage total per tick parity in
 the shared region, and after the barrier every worker sums them and steps the same state
 machine ([src/boss.ts](../src/boss.ts)).
+
+## Rings, HP and ghosts
+
+From period tick 100 until he dies, the boss draws a ring every 60 ticks above 2/3 HP, every 40
+above 1/3, every 28 below, and every 20 once enraged. A ring is centred within 260 units of him
+with a radius of 80–139, except every fourth, a 190-unit stomp centred on him; enraged rings are
+1.4 times wider. Each one hits 40 ticks (2 s) after it is drawn, for 34 HP (50 enraged), every
+player standing inside. Rings never move anyone; the core's movement stays exact.
+
+Players have 100 HP. At 0 a player is a ghost: their USEs still get their core `RESULT`, but do
+no damage. A ghost revives with full HP 300 ticks (15 s) after falling, or when the next boss
+lands, which also heals everyone.
+
+The ring schedule is a function of the seed, the period, the ring's number and the boss's HP, so
+every worker draws the same rings ([src/boss.ts](../src/boss.ts)) and hurts only its own players.
+
+## Top fighters
+
+Each worker keeps its three highest damage dealers of the period and publishes them, with the
+damage, per tick parity in the shared region. On the kill or escape, every worker merges all of
+them into the server's top three, named from the shared name table, for `BOSS_END`.

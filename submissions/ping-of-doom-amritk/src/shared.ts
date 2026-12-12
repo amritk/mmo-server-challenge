@@ -3,7 +3,7 @@
 // players' views of the whole world.
 //
 //   [0, 4096)        header: t0, the barrier counter, each worker's high-water slot,
-//                    each worker's boss damage per tick parity
+//                    each worker's boss damage and top three fighters per tick parity
 //   POS_AT           two tick parities x GS slots x 16 bytes:
 //                    u32 id, f32 x, f32 y, u8 flags, u8 alive, 2 pad
 //   NAMES_AT         GS slots x 24 bytes: u32 id, u8 len, 16 name bytes
@@ -23,6 +23,13 @@ export const HDR_HW: i32 = 64 // + 8 * worker
  * HDR_DMG + 8 * (16 * parity + worker), written in phase A like the positions.
  */
 export const HDR_DMG: i32 = 512
+/**
+ * Each worker's top three fighters this period, as of a tick: three i64 at
+ * HDR_MVP + 8 * (3 * (16 * parity + worker) + i), each `damage << 32 | id`
+ * (0 when empty), written in phase A like the damage.
+ */
+export const HDR_MVP: i32 = 1024
+export const MVP_N: i32 = 3
 export const HDR_BYTES: i32 = 4096
 export const POS_REC: i32 = 16
 export const NAME_REC: i32 = 24

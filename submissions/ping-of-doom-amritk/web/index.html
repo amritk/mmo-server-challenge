@@ -39,6 +39,20 @@
   #join button { font: inherit; font-size: 18px; font-weight: 800; padding: 10px 22px; border-radius: 6px; border: 2px solid #000; background: var(--blood); color: #fff; cursor: pointer; margin-left: 6px; }
   #join .keys { margin-top: 18px; font-size: 13px; color: var(--dim); line-height: 1.9; }
   .k { display: inline-block; min-width: 22px; padding: 0 6px; border: 1px solid #5b4a6e; border-radius: 4px; background: #17121f; color: var(--ink); }
+  #hpbar { left: 14px; bottom: 62px; width: 220px; }
+  #hpbar .lbl { font-size: 12px; color: var(--dim); text-shadow: 0 1px 0 #000; display: flex; justify-content: space-between; }
+  #hpbar .bar { height: 12px; border: 2px solid #000; box-shadow: 0 0 0 1px #5b4a6e; background: #2a1f33; border-radius: 3px; overflow: hidden; }
+  #hpbar .fill { height: 100%; background: linear-gradient(#7dffa1, #1fa35a); transition: width .2s; }
+  #hpbar.low .fill { background: linear-gradient(#ffb347, #e0452b); }
+  #hurt { position: fixed; inset: 0; pointer-events: none; box-shadow: inset 0 0 120px 30px rgba(255, 30, 50, .75); opacity: 0; transition: opacity .5s; }
+  #ghostveil { position: fixed; inset: 0; pointer-events: none; background: radial-gradient(circle, transparent 35%, rgba(120, 160, 255, .28)); backdrop-filter: grayscale(.7); display: none; }
+  #mvp { top: 44%; left: 50%; transform: translateX(-50%) scale(.9); min-width: 280px; padding: 14px 20px; background: rgba(12, 10, 20, .9); border: 2px solid #000; box-shadow: 0 0 0 1px var(--gold), 0 10px 40px rgba(0,0,0,.6); border-radius: 8px; opacity: 0; transition: opacity .35s, transform .35s; text-align: center; }
+  #mvp.on { opacity: 1; transform: translateX(-50%) scale(1); }
+  #mvp h3 { margin: 0 0 8px; font-size: 13px; letter-spacing: .2em; color: var(--gold); }
+  #mvp .row { display: flex; gap: 14px; justify-content: space-between; font-size: 16px; padding: 3px 0; }
+  #mvp .row.me { color: var(--gold); font-weight: 800; }
+  #mvp .row b { font-variant-numeric: tabular-nums; }
+  #mvp .you { margin-top: 8px; font-size: 13px; color: var(--dim); }
   #gone { position: fixed; inset: 0; display: none; place-items: center; background: rgba(0, 0, 0, .7); text-align: center; }
 </style>
 </head>
@@ -54,13 +68,17 @@
 <div id="feed" class="hud"></div>
 <div id="stats" class="hud"></div>
 <canvas id="mini" class="hud" width="150" height="150"></canvas>
+<div id="hpbar" class="hud"><div class="lbl"><span>HP</span><span class="v">100</span></div><div class="bar"><div class="fill" style="width:100%"></div></div></div>
+<div id="hurt"></div>
+<div id="ghostveil"></div>
+<div id="mvp" class="hud"><h3>TOP DAMAGE</h3><div class="rows"></div><div class="you"></div></div>
 <button id="attack">ATTACK</button>
 <div id="join">
   <form class="card" id="join-form">
     <h1>Ping of <span>Doom</span></h1>
     <p>Every minute the ground shakes and a boss lands somewhere on the map. Run there with everyone else and bring him down before he escapes.</p>
     <input id="name" maxlength="16" placeholder="your name" autocomplete="off"><button>Play</button>
-    <div class="keys"><span class="k">W</span><span class="k">A</span><span class="k">S</span><span class="k">D</span> walk · <span class="k">F</span> run to the boss · <span class="k">Space</span> or click to attack</div>
+    <div class="keys"><span class="k">W</span><span class="k">A</span><span class="k">S</span><span class="k">D</span> walk · <span class="k">F</span> run to the boss · <span class="k">Space</span> or click to attack<br>step out of the red rings before they hit</div>
   </form>
 </div>
 <div id="gone"><div><h2>Disconnected</h2><p>The server closed the connection.</p><button onclick="location.reload()">Reload</button></div></div>
