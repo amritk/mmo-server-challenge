@@ -24,6 +24,13 @@ STEP="${STEP:-1000}"
 STEP_SECS="${STEP_SECS:-60}"
 WINDOW="${WINDOW:-45}"
 MAX="${MAX:-0}"
+# a server left on these ports (an earlier run, another session) would take
+# the bots' traffic while ours fails to bind, and the ramp would measure it
+if ss -Huln "( sport >= :$PORT and sport <= :$((PORT + 15)) )" | grep -q .; then
+  echo "UDP ports $PORT-$((PORT + 15)) are in use; stop that server or set PORT" >&2
+  ss -Hulnp "( sport >= :$PORT and sport <= :$((PORT + 15)) )" | head -3 >&2
+  exit 69
+fi
 OUT="$HERE/results/$WHO-$(date +%Y%m%d-%H%M%S)"
 mkdir -p "$OUT"
 
@@ -48,7 +55,9 @@ esac
 ulimit -n 1000000 2>/dev/null || ulimit -n "$(ulimit -Hn)"
 PORT="$PORT" HOTSPOT_SEED="$SEED" taskset -c "$SERVER_CPUS" "${SERVER[@]}" > "$OUT/server.log" 2>&1 &
 SPID=$!
-trap 'pkill -P $SPID 2>/dev/null; kill $SPID 2>/dev/null; kill $CPID 2>/dev/null; wait 2>/dev/null' EXIT
+# set -e also runs inside the trap: pkill -P fails when the server has no
+# children (Tidepool), and that must not skip the kills after it
+trap 'pkill -P $SPID 2>/dev/null || true; kill $SPID 2>/dev/null || true; kill $CPID 2>/dev/null || true; wait 2>/dev/null || true' EXIT
 # the supervisor's and its workers' CPU use every 5 s, in % of one core (800 = all 8)
 ( prev=""; while sleep 5; do
     kill -0 "$SPID" 2>/dev/null || exit 0

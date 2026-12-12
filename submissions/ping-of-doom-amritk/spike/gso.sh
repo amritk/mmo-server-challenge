@@ -6,7 +6,8 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 NISH="${NISH:-/opt/nish/bin/nish}"
 [ -x "$NISH" ] || NISH=nish
-export PATH="/opt/node/bin:$PATH" CC="${CC:-clang-18}"
+export PATH="/opt/node/bin:$PATH"
+command -v clang-18 >/dev/null && export CC="${CC:-clang-18}"
 mkdir -p "$HERE/../build/gso" "$HERE/../bin"
 "$NISH" "$HERE/gso-bench.ts" --allow-panics -o "$HERE/../build/gso/" --link "$HERE/../bin/gso-bench" >/dev/null
 CPU_BASE="${CPU_BASE:-0}"

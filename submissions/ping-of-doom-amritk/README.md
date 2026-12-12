@@ -101,8 +101,22 @@ other 24, over loopback, so there is no NIC limit. `--step-secs 60`, the officia
 | Nish 0.64 + `udpSendBatch`, one 1,024-message flush at the end of the tick | 22k (p99 17), 23k (p99 27) PASS. 24k FAIL. **23,000**, 72 KB/player/s |
 | **Nish 0.64 + `udpSendBatch` every 64 messages (current)** | 22k (p99 14), 23k (p99 18), 24k (p99 27) PASS. 25k and 24.5k FAIL. **24,000**, 71 KB/player/s |
 
+| Renamed to Ping of Doom, same engine (2026-12-11, `spike/ramp.sh nish`, kernel *not* tuned) | 22k (p99 12), 23k (p99 21) PASS. 24k (p99 121) and 23.5k FAIL. **23,000**, 80 KB/player/s; server peak 5.5 of 8 cores |
+
 The bot seed is random and the crowd density changes from run to run, so ±1k between single
 ramps is noise. Compare builds with back-to-back ramps.
+
+**Spike baselines (2026-12-11, same rig, `ops/tune-linux.sh` not applied):**
+
+- **Tidepool reference, `spike/ramp.sh tidepool` from 1k:** **16,500** on this rig (official
+  box: 13,000). Steps through 16k PASS, 17k FAIL (p99 1.5 s), 16.5k PASS (p99 38 ms). Per player
+  per second, bytes and datagrams grow with the crowd: 1k: 5.0 KB / 20 dgrams; 8k: 60 KB / 56;
+  12k: 91 KB / 77; 16.5k: 92 KB / 76; at the failing 17k: 102 KB / 84. Server peak 6.5 of 8 cores.
+  Our 23k step runs 65 KB / 61 dgrams per player per second, against the void budget of 100 KB and 100 datagrams.
+- **`spike/gso.sh`** (`udpSendBatch`, GSO, batch 256, 10 segments, one pinned process per CPU): 6.3M
+  datagrams/s from 1 process, 12.6M from 2, 24.6M from 4, 48.1M from 8 (6.0M per process).
+  It scales linearly, so the send syscall path is not the limit. Loopback keeps segments
+  whole, so NIC segmentation is untested.
 
 Conformance (`--mode check`, 200 bots, 120 s): **CONFORMANT**, all 24 checks PASS, jitter p99 1 ms.
 
@@ -122,7 +136,9 @@ player) will probably decide placings. Those are where the remaining work is.
   needs cargo; it is not part of the build.
 - `spike/ramp.sh tidepool|nish` runs a server pinned to `SERVER_CPUS` (default `0-3,16-19`) under
   a `tide-bot` ramp on `BOT_CPUS` (default `4-15,20-31`), and writes the ramp report, both logs and
-  the server's CPU use to `results/`. Run `ops/tune-linux.sh` as root first.
+  the server's CPU use to `results/`. Run `ops/tune-linux.sh` as root first. It refuses to
+  start if anything already holds `PORT`..`PORT+15`; otherwise the bots would measure that
+  server while ours failed to bind.
 - `spike/gso.sh` measures `udpSendBatch` with GSO from 1, 2, 4 and 8 pinned processes. On
   loopback the kernel never splits GSO segments, so this measures the syscall path, not NIC
   segmentation.

@@ -8,14 +8,14 @@ stages:
     verification: A short results table in the submission README draft with Tidepool's ramp on the 32-core box (server pinned to 8 CPUs), bytes and datagrams per player per second, and Nish udpSendBatch datagrams per second per core
     todos:
       - id: spike-local-rig
-        content: Use the 32-core box as server plus load generator with spike/ramp.sh — server on 0-3,16-19 (4 cores and their siblings, like the 8 vCPUs), tide-bot on the rest, ops/tune-linux.sh applied — see Spike
-        status: in_progress
+        content: Use the 32-core box as server plus load generator with spike/ramp.sh — server on 0-3,16-19 (4 cores and their siblings, like the 8 vCPUs), tide-bot on the rest, ops/tune-linux.sh applied (the 2026-12-11 baselines ran untuned; tune before A/B ramps) — see Spike
+        status: completed
       - id: spike-tidepool-baseline
         content: Run spike/ramp.sh tidepool on that rig for the reference baseline next to Starfall's measured 24k, recording bytes and datagrams per player per second — see Spike
-        status: pending
+        status: completed
       - id: spike-nish-udp
         content: Bench Nish udpSendBatch with GSO from 1 to 8 pinned processes with spike/gso.sh (loopback keeps GSO segments whole, so it measures the syscall path only) — see Spike
-        status: in_progress
+        status: completed
   - id: core
     title: Conformant core in Nish
     goal: A Nish server that passes tide-bot --mode check with the whole core contract — done by Starfall, renamed into this entry
