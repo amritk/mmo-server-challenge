@@ -90,6 +90,9 @@ stages:
     goal: A playable isometric client served through crates/bridge — rush, fight, dodge rings, see the crowd
     verification: The client plays end to end through tide-bridge at 127.0.0.1:8090 with 150 background bots, on desktop and a phone
     todos:
+      - id: client-stopgap-js
+        content: A plain-JS client in web/ (game.js, roster.js generated from src/bosses.ts) so the game is playable and testable through tide-bridge before WP102 — isometric crowd, boss, banners, shake, damage numbers, compass, minimap, F to auto-run; replaced by the Nish client when it lands
+        status: completed
       - id: client-socket
         content: Give a wasm32 game a WebSocket through page imports and two nish/host/ring storage rings, written to upstream as nish/host/socket — see Nish roadmap dependencies
         status: pending
