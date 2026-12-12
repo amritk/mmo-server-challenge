@@ -63,6 +63,8 @@ export class HotspotPath {
   k: i32 = 0
   x: f64 = 0
   y: f64 = 0
+  nextX: f64 = 0
+  nextY: f64 = 0
   constructor(seed: u64) {
     this.rng = new SplitMix(seed)
     const u: f64 = this.rng.f64()
@@ -75,6 +77,13 @@ export class HotspotPath {
     this.x = reflect(this.x + Math.cos(a) * toF64(3000))
     this.y = reflect(this.y + Math.sin(a) * toF64(3000))
     this.k = this.k + 1
+  }
+  /** Where the next `advance()` will land, into nextX/nextY, without moving. */
+  peek(): void {
+    const r = new SplitMix(this.rng.state)
+    const a: f64 = TAU * r.f64()
+    this.nextX = reflect(this.x + Math.cos(a) * toF64(3000))
+    this.nextY = reflect(this.y + Math.sin(a) * toF64(3000))
   }
   seek(k: i32): void {
     while (this.k < k) {

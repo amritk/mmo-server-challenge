@@ -22,7 +22,9 @@ import { copyBytes } from "nish/bytes"
 import { uncheckedGet, uncheckedSet } from "nish:unsafe"
 import { ACQUIRE, RELEASE, SEQ_CST, SharedRegion } from "nish/sync/shm"
 import { GOLDEN, HOT_EVERY, HOT_RADIUS, HotspotPath, mix64, moveLength, SplitMix, stepAxis, TICK_NS, USE_COOLDOWN, useOutcome, useReward } from "./core"
-import { HDR_ARRIVED, HDR_HW, HDR_T0, Layout, NAME_MAX, NAME_REC, POS_REC } from "./shared"
+import { HDR_ARRIVED, HDR_DMG, HDR_HW, HDR_T0, Layout, NAME_MAX, NAME_REC, POS_REC } from "./shared"
+import { Boss, BOSS_REACH, EV_ESCAPE, EV_KILL, EV_RUMBLE, EV_SPAWN, useDamage } from "./boss"
+import { bossKind, bossName } from "./bosses"
 
 // Datagram kinds (docs/PROTOCOL.md).
 const K_HELLO: i32 = 1
@@ -65,6 +67,16 @@ const S_HOTSPOT: i32 = 0x86
 const S_TICK_END: i32 = 0x87
 const S_REJECT: i32 = 0x88
 const EXT_FIRST: i32 = 0xa0
+// Ping of Doom extensions, server to client (docs/PROTOCOL.md of this entry)
+const X_BOSS_SPAWN: i32 = 0xa0
+const X_BOSS: i32 = 0xa1
+const X_HIT: i32 = 0xa3
+const X_BOSS_END: i32 = 0xa4
+const X_RUMBLE: i32 = 0xa5
+/** The unreliable BOSS frame goes out every this many ticks (4 Hz). */
+const BOSS_EVERY: i32 = 5
+/** How long a USE's attack pose shows in the flags byte. */
+const ACT_TICKS: i32 = 10
 
 // Session states.
 const ST_FREE: i32 = 0
@@ -245,6 +257,19 @@ export class Worker {
   maxA: i64 = 0
   maxWait: i64 = 0
 
+  // the boss game
+  boss: Boss
+  bossEv: i32 = 0
+  /** This worker's boss damage, all time, published in phase A. */
+  dmgOut: i64 = 0
+  /** Each player's damage to this period's boss. */
+  fightDmg: u32[]
+  /** The boss id each player has been told about (INFO), or 0. */
+  bossSeen: u32[]
+  actUntil: i32[]
+  /** grec's record index of the boss: one past every player's. */
+  bossRec: i32
+
   constructor(cfg: Config, lay: Layout, region: SharedRegion) {
     this.cfg = cfg
     this.lay = lay
@@ -255,6 +280,7 @@ export class Worker {
     this.secret = mix64(toU64(monotonicNanos()) ^ (toU64(cfg.worker) << 40) ^ SEED_SALT)
     this.rng = new SplitMix(cfg.seed ^ (toU64(cfg.worker + 1) * GOLDEN) ^ toU64(monotonicNanos()))
     this.hot = new HotspotPath(cfg.seed)
+    this.boss = new Boss(cfg.seed)
     const cap = cfg.cap
     const gs = lay.gs
     this.ready = new Array<i32>(128)
@@ -322,15 +348,19 @@ export class Worker {
     this.gx = new Array<f32>(gs)
     this.gy = new Array<f32>(gs)
     this.gslot = new Array<i32>(gs)
-    this.grec = new Array<u8>(gs * 13)
+    this.bossRec = gs
+    this.grec = new Array<u8>((gs + 1) * 13)
+    this.fightDmg = new Array<u32>(cap)
+    this.bossSeen = new Array<u32>(cap)
+    this.actUntil = new Array<i32>(cap)
 
     this.wpo = toI32(gs / 64)
     this.vis = new Array<u64>(cap * this.wpo)
     this.spo = toI32((this.wpo + 63) / 64)
     this.vsum = new Array<u64>(cap * this.spo)
     this.stamp = new Array<i32>(gs)
-    this.emit = new Array<i32>(gs)
-    this.leaves = new Array<u32>(gs)
+    this.emit = new Array<i32>(gs + 1)
+    this.leaves = new Array<u32>(gs + 1)
     this.out = new Array<u8>(OUT_CAP)
     this.ob = 0
     this.bN = new Array<i32>(16)
@@ -493,8 +523,9 @@ export class Worker {
       this.hw = l + 1
     }
     const g: i32 = this.me * this.cap + l
-    let gen: i32 = (this.gen[l] + 1) & 0xffff
-    if (gen === 0) {
+    let gen: i32 = this.gen[l] + 1
+    // 0xFFFF is never a generation: ids from 0xFFFF0000 are bosses
+    if (gen >= 0xffff) {
       gen = 1
     }
     this.gen[l] = gen
@@ -520,6 +551,9 @@ export class Worker {
     this.flags[l] = 0
     this.lastUse[l] = -1000
     this.balance[l] = 0
+    this.fightDmg[l] = 0
+    this.bossSeen[l] = 0
+    this.actUntil[l] = 0
     const base: i32 = l * this.wpo
     for (let i: i32 = 0; i < this.wpo; i++) {
       this.vis[base + i] = 0
@@ -723,6 +757,9 @@ export class Worker {
       this.chBuf[f + 17 + i] = this.nameBytes[nb + i]
     }
     this.hotspotTo(l)
+    if (this.boss.period >= 0) {
+      this.bossSpawnTo(l)
+    }
   }
 
   onUse(l: i32, seq: u32): void {
@@ -741,6 +778,86 @@ export class Worker {
     put32(this.chBuf, f, seq)
     put16(this.chBuf, f + 4, o)
     put64(this.chBuf, f + 6, this.balance[l])
+    // the attack: every USE strikes a pose; within reach of a live boss it hits
+    let act: i32 = 1
+    if (o >= 4) {
+      act = 3
+    } else if (o >= 2) {
+      act = 2
+    }
+    this.flags[l] = toU8((toI32(this.flags[l]) & 0x1f) | (act << 5))
+    this.actUntil[l] = this.tick + ACT_TICKS
+    const b: Boss = this.boss
+    if (!b.alive()) {
+      return
+    }
+    const ex: f32 = this.px[l] - b.x
+    const ey: f32 = this.py[l] - b.y
+    if (ex * ex + ey * ey > BOSS_REACH * BOSS_REACH) {
+      return
+    }
+    const d: i32 = useDamage(o)
+    this.dmgOut = this.dmgOut + toI64(d)
+    this.fightDmg[l] = this.fightDmg[l] + toU32(d)
+    const h: i32 = this.frameAt(l, X_HIT, 4 + 2 + 4)
+    if (h < 0) {
+      return
+    }
+    put32(this.chBuf, h, seq)
+    put16(this.chBuf, h + 4, d)
+    put32(this.chBuf, h + 6, this.fightDmg[l])
+  }
+
+  /** BOSS_SPAWN: u32 id, u8 kind, f32 x, f32 y, u32 endTick. */
+  bossSpawnTo(l: i32): void {
+    const b: Boss = this.boss
+    const f: i32 = this.frameAt(l, X_BOSS_SPAWN, 4 + 1 + 4 + 4 + 4)
+    if (f < 0) {
+      return
+    }
+    put32(this.chBuf, f, b.id)
+    this.chBuf[f + 4] = toU8(b.kind)
+    putF32(this.chBuf, f + 5, b.x)
+    putF32(this.chBuf, f + 9, b.y)
+    put32(this.chBuf, f + 13, toU32((b.period + 1) * HOT_EVERY))
+  }
+
+  /** BOSS_END: u32 id, u8 how (0 killed, 1 escaped), u32 tick. */
+  bossEndTo(l: i32, how: i32): void {
+    const f: i32 = this.frameAt(l, X_BOSS_END, 4 + 1 + 4)
+    if (f < 0) {
+      return
+    }
+    put32(this.chBuf, f, this.boss.id)
+    this.chBuf[f + 4] = toU8(how)
+    put32(this.chBuf, f + 5, toU32(this.tick))
+  }
+
+  /** RUMBLE: u8 nextKind, f32 x, f32 y, u32 landTick: where the next boss lands. */
+  rumbleTo(l: i32, kind: i32): void {
+    const f: i32 = this.frameAt(l, X_RUMBLE, 1 + 4 + 4 + 4)
+    if (f < 0) {
+      return
+    }
+    this.chBuf[f] = toU8(kind)
+    putF32(this.chBuf, f + 1, toF32(this.hot.nextX))
+    putF32(this.chBuf, f + 5, toF32(this.hot.nextY))
+    put32(this.chBuf, f + 9, toU32((this.boss.period + 1) * HOT_EVERY))
+  }
+
+  /** INFO for the boss entity: its name. */
+  bossInfoTo(l: i32): void {
+    const name: string = bossName(this.boss.kind)
+    const m: i32 = toI32(name.length)
+    const f: i32 = this.frameAt(l, S_INFO, 4 + 1 + m)
+    if (f < 0) {
+      return
+    }
+    put32(this.chBuf, f, this.boss.id)
+    this.chBuf[f + 4] = toU8(m)
+    for (let i: i32 = 0; i < m; i++) {
+      this.chBuf[f + 5 + i] = toU8(name.charCodeAt(i))
+    }
   }
 
   reject(l: i32, op: i32, reason: i32): void {
@@ -831,6 +948,10 @@ export class Worker {
       const o: i32 = l * POS_REC
       const st: i32 = this.state[l]
       if (st === ST_JOINED) {
+        if (this.actUntil[l] !== 0 && this.tick >= this.actUntil[l]) {
+          this.actUntil[l] = 0
+          this.flags[l] = toU8(toI32(this.flags[l]) & 0x1f)
+        }
         const ddx: f32 = this.dx[l]
         const ddy: f32 = this.dy[l]
         if (ddx !== 0 || ddy !== 0) {
@@ -854,6 +975,7 @@ export class Worker {
     }
     this.region.write(this.lay.pos(par, this.me * this.cap), po, 0, this.hw * POS_REC)
     this.region.storeI32(HDR_HW + 8 * this.me, this.hw, RELEASE)
+    this.region.storeI64(HDR_DMG + 8 * (16 * par + this.me), this.dmgOut, RELEASE)
   }
 
   barrier(): void {
@@ -952,11 +1074,41 @@ export class Worker {
       st[b] = st[b + 1]
     }
     st[BUCKETS] = total
+    this.gatherBoss(par)
+  }
+
+  /** Everyone's damage this tick, the boss's step, and his STATE record. */
+  gatherBoss(par: i32): void {
+    let all: i64 = 0
+    for (let j: i32 = 0; j < this.lay.workers; j++) {
+      all = all + this.region.loadI64(HDR_DMG + 8 * (16 * par + j), ACQUIRE)
+    }
+    const b: Boss = this.boss
+    const before: i32 = b.period
+    this.bossEv = b.update(this.tick, all, this.hot.x, this.hot.y)
+    if (b.period !== before) {
+      for (let l: i32 = 0; l < this.hw; l++) {
+        this.fightDmg[l] = 0
+      }
+    }
+    if ((this.bossEv & EV_RUMBLE) !== 0) {
+      this.hot.peek()
+    }
+    if (this.me === 0 && (this.bossEv & (EV_SPAWN | EV_KILL | EV_ESCAPE)) !== 0) {
+      const what: string = (this.bossEv & EV_KILL) !== 0 ? "killed" : ((this.bossEv & EV_ESCAPE) !== 0 ? "escaped" : "landed")
+      console.error(`boss t${this.tick} ${bossName(b.kind)} ${what} at ${toI32(b.x)},${toI32(b.y)}: damage ${b.dmg} of ${b.maxHp}`)
+    }
+    const o: i32 = this.bossRec * 13
+    put32(this.grec, o, b.id)
+    putF32(this.grec, o + 4, b.x)
+    putF32(this.grec, o + 8, b.y)
+    this.grec[o + 12] = b.flags
   }
 
   /** Phase B: every own player's view, packed and sent. */
   phaseB(): void {
     const hotMoved: boolean = this.tick > 0 && this.tick % HOT_EVERY === 0
+    const rumbleKind: i32 = bossKind(this.cfg.seed, this.boss.period + 1)
     for (let l: i32 = 0; l < this.hw; l++) {
       const st: i32 = this.state[l]
       if (st === ST_QUARANTINE) {
@@ -979,6 +1131,21 @@ export class Worker {
       }
       if (hotMoved) {
         this.hotspotTo(l)
+      }
+      const ev: i32 = this.bossEv
+      if (ev !== 0) {
+        if ((ev & EV_SPAWN) !== 0) {
+          this.bossSpawnTo(l)
+        }
+        if ((ev & EV_KILL) !== 0) {
+          this.bossEndTo(l, 0)
+        }
+        if ((ev & EV_ESCAPE) !== 0) {
+          this.bossEndTo(l, 1)
+        }
+        if ((ev & EV_RUMBLE) !== 0) {
+          this.rumbleTo(l, rumbleKind)
+        }
       }
       this.view(l)
       if (this.overflow[l] !== 0 || !this.seal(l)) {
@@ -1110,10 +1277,37 @@ export class Worker {
         }
       }
     }
+    // the boss: in view like a player, a new entity each period
+    let bossLeft: boolean = false
+    {
+      const b: Boss = this.boss
+      const seen: u32 = this.bossSeen[l]
+      if (seen !== 0 && seen !== b.id) {
+        uncheckedSet(this.leaves, 0, seen)
+        this.bossSeen[l] = 0
+        bossLeft = true
+      }
+      const ex: f32 = b.x - x
+      const ey: f32 = b.y - y
+      const d2: f32 = ex * ex + ey * ey
+      const had: boolean = this.bossSeen[l] === b.id
+      if (d2 <= AOI2 || (had && d2 <= KEEP2)) {
+        if (!had) {
+          this.bossSeen[l] = b.id
+          this.bossInfoTo(l)
+        }
+        uncheckedSet(emit, en, this.bossRec)
+        en = en + 1
+      } else if (had) {
+        uncheckedSet(this.leaves, 0, b.id)
+        this.bossSeen[l] = 0
+        bossLeft = true
+      }
+    }
     this.emitN = en
     // leaves: the due phase's slots in view that were not stamped; only the
     // words the summary marks as holding anyone
-    let ln: i32 = 0
+    let ln: i32 = bossLeft ? 1 : 0
     const leaves: u32[] = this.leaves
     const mask: u64 = PHASE_MASK << toU64(due)
     for (let si: i32 = 0; si < this.spo; si++) {
@@ -1229,6 +1423,22 @@ export class Worker {
         o = o + 13
       }
       e = e + n
+    }
+    // BOSS (4 Hz, unreliable): u32 id, u8 flags, u16 hpPermille
+    const bossNow: boolean = this.tick % BOSS_EVERY === 0 && this.boss.period >= 0
+    const tail: i32 = bossNow ? 21 + 10 : 21
+    if (o + tail > b + (seg + 1) * SEG) {
+      this.pad(o, b + (seg + 1) * SEG)
+      seg = seg + 1
+      o = this.dataHeader(l, seg)
+    }
+    if (bossNow) {
+      put16(out, o, 8)
+      out[o + 2] = toU8(X_BOSS)
+      put32(out, o + 3, this.boss.id)
+      out[o + 7] = this.boss.flags
+      put16(out, o + 8, this.boss.hpPermille())
+      o = o + 10
     }
     // TICK_END
     if (o + 21 > b + (seg + 1) * SEG) {

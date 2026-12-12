@@ -60,8 +60,8 @@ stages:
         content: Read the sockets with udpRecvBatch in drain (no GRO is bound, so it drops straight in) — see Engine architecture
         status: pending
       - id: engine-boss-hooks
-        content: Add the boss to the shared region — HP as an atomic every worker adds damage into, boss records the leader writes per tick and every worker's grid includes — see Boss loop
-        status: pending
+        content: Add the boss to the shared region — each worker publishes its damage total per tick parity and every worker steps the same boss state machine after the barrier (no leader needed: the boss stands on the deterministic hotspot) — see Boss loop
+        status: completed
   - id: game
     title: The boss loop
     goal: A world boss spawns at every hotspot jump with screen shake and a catchphrase, dies to the crowd in about 50 s or escapes at 60 s, with USE as the attack
@@ -69,22 +69,22 @@ stages:
     todos:
       - id: game-boss-entities
         content: Send bosses and adds as STATE records with reserved ids from 0xFFFF0000 — see Boss loop
-        status: pending
+        status: completed
       - id: game-flags
         content: Encode class, ghost, HP quarter and action into the STATE flags byte — see Flags byte
-        status: pending
+        status: in_progress
       - id: game-damage
         content: Map USE outcomes to damage, keep RESULT balance as Glory, size boss HP adaptively to land the kill near tick 1,000 of the period — see Boss loop
-        status: pending
+        status: completed
       - id: game-mechanics
         content: Add boss phases, telegraphed AoE rings, player HP, ghosts and revive, MVP broadcast — see Boss loop
         status: pending
       - id: game-roster
-        content: Write data/bosses.json — about 12 bosses with names, catchphrases and escape taunts, drawn per period from the seed — see Boss roster
-        status: pending
+        content: Write the roster — 12 bosses with names, titles, catchphrases and escape taunts, drawn per period from the seed — in src/bosses.ts (a Nish module the wasm client can import, instead of data/bosses.json) — see Boss roster
+        status: completed
       - id: game-ext-protocol
         content: Document 0xA0+ opcodes in docs/PROTOCOL.md of the submission, unreliable lane for per-tick boss state — see Extension protocol
-        status: pending
+        status: completed
   - id: client
     title: 2.5D browser client
     goal: A playable isometric client served through crates/bridge — rush, fight, dodge rings, see the crowd
