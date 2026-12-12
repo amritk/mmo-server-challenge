@@ -4,10 +4,12 @@ A boss-rush MMO. Once a minute the ground rumbles, a world boss lands somewhere 
 catchphrase and a screen shake, and the whole server runs at it. The boss rides the challenge's
 seeded hotspot: about 30 s of running and about 30 s of fighting before the next one lands.
 
-**Status: server done, game to come.** The server (formerly the working title Starfall) speaks
-the core contract ([docs/CORE.md](../../docs/CORE.md), [docs/PROTOCOL.md](../../docs/PROTOCOL.md))
-on the open map and passes `tide-bot --mode check`. The bosses and the browser client are next:
-`web/index.html` is a placeholder.
+**Status: playable.** The server (formerly the working title Starfall) speaks the core contract
+([docs/CORE.md](../../docs/CORE.md), [docs/PROTOCOL.md](../../docs/PROTOCOL.md)) on the open map
+and passes `tide-bot --mode check`. Every period's boss lands on the hotspot, and the crowd's USEs
+bring him down or he escapes; the extensions are in [docs/PROTOCOL.md](docs/PROTOCOL.md). The
+browser client in `web/` is plain JavaScript for now (WASD to walk, F to run to the boss, Space or
+click to attack); a Nish wasm client replaces it once Nish can open a WebSocket from wasm.
 
 - **Language:** [Nish](https://github.com/amritk/nish), a TypeScript-syntax language compiled
   ahead of time to native code through LLVM. Nish 0.64.0 is pinned in `install.sh`.
