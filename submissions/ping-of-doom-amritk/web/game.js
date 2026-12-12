@@ -35,6 +35,8 @@ class R {
 let ws = null;
 let rx = new Uint8Array(0);
 const me = { id: 0, x: 5000, y: 5000, vx: 5000, vy: 5000, flags: 0, name: '', joined: false };
+// read by dev tests: a headless browser cannot see module scope
+window.__pod = { me, dir: () => dir };
 let tick = 0;
 let tickAt = performance.now();
 const ents = new Map(); // id -> { x, y, vx, vy, flags, name, seen }
@@ -158,15 +160,20 @@ function handle(op, r) {
 
 // ------------------------------------------------------------ input
 const keys = new Set();
+// Physical keys (e.code), so WASD sits in the same place on any layout, read in
+// the capture phase so page-level handlers cannot get in first.
+const MOVE_KEYS = { KeyW: 'u', ArrowUp: 'u', KeyS: 'd', ArrowDown: 'd', KeyA: 'l', ArrowLeft: 'l', KeyD: 'r', ArrowRight: 'r' };
 addEventListener('keydown', (e) => {
-  if (!me.joined) return;
-  const k = e.key.toLowerCase();
-  if (k === ' ') { attack(); e.preventDefault(); return; }
-  if (k === 'f') { autoRun = !autoRun; if (!autoRun) updateDir(); return; }
+  if (!me.joined || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.code === 'Space') { attack(); e.preventDefault(); return; }
+  if (e.code === 'KeyF') { if (!e.repeat) { autoRun = !autoRun; if (!autoRun) updateDir(); } e.preventDefault(); return; }
+  const m = MOVE_KEYS[e.code];
+  if (!m) return;
+  e.preventDefault();
   autoRun = false;
-  keys.add(k); updateDir();
-});
-addEventListener('keyup', (e) => { keys.delete(e.key.toLowerCase()); updateDir(); });
+  keys.add(e.code); updateDir();
+}, true);
+addEventListener('keyup', (e) => { if (keys.delete(e.code)) updateDir(); }, true);
 addEventListener('blur', () => { keys.clear(); touchDir = null; updateDir(); });
 canvas.addEventListener('mousedown', () => { if (me.joined && !TOUCH) attack(); });
 
@@ -189,10 +196,11 @@ function updateDir() {
   // screen directions to world: screen x is (wx - wy), screen y is (wx + wy) / 2
   let sx = 0, sy = 0;
   if (touchDir) [sx, sy] = touchDir;
-  if (keys.has('w') || keys.has('arrowup')) sy -= 1;
-  if (keys.has('s') || keys.has('arrowdown')) sy += 1;
-  if (keys.has('a') || keys.has('arrowleft')) sx -= 1;
-  if (keys.has('d') || keys.has('arrowright')) sx += 1;
+  const held = (d) => [...keys].some((c) => MOVE_KEYS[c] === d);
+  if (held('u')) sy -= 1;
+  if (held('d')) sy += 1;
+  if (held('l')) sx -= 1;
+  if (held('r')) sx += 1;
   let dx = (sx + 2 * sy) / 2, dy = (2 * sy - sx) / 2;
   const l = Math.hypot(dx, dy);
   if (l > 0) { dx = Math.round(dx / l * 1000) / 1000; dy = Math.round(dy / l * 1000) / 1000; }
