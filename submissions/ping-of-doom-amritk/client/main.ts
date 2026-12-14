@@ -122,6 +122,10 @@ const sortIdx: Int32Array = new Int32Array(MAX_ENT + 2)
 const sortDepth: Float64Array = new Float64Array(MAX_ENT + 2)
 
 // ------------------------------------------------------------ byte helpers
+// f64 min/max: Math.min/max with a float literal first is refused in i32 number mode.
+const fmin = (a: f64, b: f64): f64 => (a < b ? a : b)
+const fmax = (a: f64, b: f64): f64 => (a > b ? a : b)
+
 const getB = (b: Int32Array, o: i32): i32 => {
   const wi: i32 = o / 4
   return (b[wi] >> ((o & 3) * 8)) & 0xff
@@ -196,7 +200,7 @@ const bossColor = (kind: i32): i32 => {
 const drawLine = (x0: f64, y0: f64, x1: f64, y1: f64, col: i32, thick: i32): void => {
   const dx: f64 = x1 - x0
   const dy: f64 = y1 - y0
-  const steps: i32 = toI32(Math.max(Math.abs(dx), Math.abs(dy)))
+  const steps: i32 = toI32(fmax(Math.abs(dx), Math.abs(dy)))
   if (steps <= 0) {
     return
   }
@@ -236,7 +240,7 @@ class GameState {
   myVX: f64 = 5000.0
   myVY: f64 = 5000.0
   myFlags: i32 = 24
-  myHp: i32 = HP_MAX
+  myHp: i32 = 100
   myReviveAt: i32 = 0
   myGlory: u64 = 0
   myFightDmg: u32 = 0
@@ -260,7 +264,7 @@ class GameState {
   hasHot: boolean = false
   hotX: f64 = 5000.0
   hotY: f64 = 5000.0
-  hotR: f64 = HOT_RADIUS
+  hotR: f64 = 0.0
 
   bossId: u32 = 0
   bossKind: i32 = 0
@@ -293,6 +297,8 @@ class GameState {
 
   constructor(seed: i32) {
     this.input = new StepInput(new KeyState())
+    this.myHp = HP_MAX
+    this.hotR = HOT_RADIUS
     this.shakeRng = toU32(seed === 0 ? 0x12345678 : seed)
   }
 
@@ -745,13 +751,13 @@ class GameState {
     }
     for (let i: i32 = 0; i < toI32(this.input.events.length); i++) {
       const ev = this.input.events[i]
-      if (ev.kind === EVENT_KEY && ev.action === ACTION_PRESS) {
+      if (ev.type === EVENT_KEY && ev.action === ACTION_PRESS) {
         if (ev.key === KEY_SPACE) {
           this.sendUse()
-        } else if (ev.key === KEY_CHAR && (ev.char === 102 || ev.char === 70)) {
+        } else if (ev.key === KEY_CHAR && (ev.code === 102 || ev.code === 70)) {
           this.autoRun = !this.autoRun
         }
-      } else if (ev.kind === EVENT_MOUSE && ev.button === MOUSE_LEFT && ev.action === ACTION_PRESS) {
+      } else if (ev.type === EVENT_MOUSE && ev.button === MOUSE_LEFT && ev.action === ACTION_PRESS) {
         this.sendUse()
       }
     }
@@ -817,7 +823,7 @@ class GameState {
   }
 
   isoY(wx: f64, wy: f64): f64 {
-    return toF64(H) * 0.54 + ((wx - this.camX) + (wy - this.camY)) * 0.5 * ISO_K + this.shakeOffY
+    return toF64(H) * 0.62 + ((wx - this.camX) + (wy - this.camY)) * 0.5 * ISO_K + this.shakeOffY
   }
 
   drawIsoRing(wx: f64, wy: f64, rad: f64, col: i32, thick: i32): void {
@@ -868,23 +874,23 @@ class GameState {
       if (wx < 0.0 || wx > 10000.0) {
         continue
       }
-      const yA: f64 = Math.max(0.0, toF64(gy0 - span) * tile)
-      const yB: f64 = Math.min(10000.0, toF64(gy0 + span) * tile)
-      drawLine(this.isoX(wx, yA), this.isoY(wx, yA), this.isoX(wx, yB), this.isoY(wx, yB), 0x221a36, 1)
+      const yA: f64 = fmax(0.0, toF64(gy0 - span) * tile)
+      const yB: f64 = fmin(10000.0, toF64(gy0 + span) * tile)
+      drawLine(this.isoX(wx, yA), this.isoY(wx, yA), this.isoX(wx, yB), this.isoY(wx, yB), 0x3a2d58, 1)
     }
     for (let gy: i32 = gy0 - span; gy <= gy0 + span; gy++) {
       const wy: f64 = toF64(gy) * tile
       if (wy < 0.0 || wy > 10000.0) {
         continue
       }
-      const xA: f64 = Math.max(0.0, toF64(gx0 - span) * tile)
-      const xB: f64 = Math.min(10000.0, toF64(gx0 + span) * tile)
-      drawLine(this.isoX(xA, wy), this.isoY(xA, wy), this.isoX(xB, wy), this.isoY(xB, wy), 0x221a36, 1)
+      const xA: f64 = fmax(0.0, toF64(gx0 - span) * tile)
+      const xB: f64 = fmin(10000.0, toF64(gx0 + span) * tile)
+      drawLine(this.isoX(xA, wy), this.isoY(xA, wy), this.isoX(xB, wy), this.isoY(xB, wy), 0x3a2d58, 1)
     }
   }
 
   drawRings(): void {
-    const ft: f64 = toF64(this.tick) + Math.min(1.0, (this.nowTime - this.tickAtMs) / 50.0)
+    const ft: f64 = toF64(this.tick) + fmin(1.0, (this.nowTime - this.tickAtMs) / 50.0)
     let inside: boolean = false
     for (let i: i32 = 0; i < MAX_RING; i++) {
       if (ringActive[i] === 0) {
@@ -910,7 +916,7 @@ class GameState {
         continue
       }
       const dur: f64 = toF64(ringAt[i] - ringFrom[i])
-      const p: f64 = Math.max(0.0, Math.min(1.0, (ft - toF64(ringFrom[i])) / (dur > 1.0 ? dur : 1.0)))
+      const p: f64 = fmax(0.0, fmin(1.0, (ft - toF64(ringFrom[i])) / (dur > 1.0 ? dur : 1.0)))
       this.drawIsoFill(rx, ry, rr, 0xff283c, 42)
       this.drawIsoFill(rx, ry, rr * p, 0xff283c, toI32(48.0 + 70.0 * p))
       this.drawIsoRing(rx, ry, rr, 0xff5266, 2)
@@ -1032,7 +1038,7 @@ class GameState {
     const ux: f64 = dx / d
     const uy: f64 = dy / d
     const ax: f64 = cx + ux * 210.0
-    const ay: f64 = Math.max(95.0, Math.min(toF64(H - 50), cy + uy * 185.0))
+    const ay: f64 = fmax(95.0, fmin(toF64(H - 50), cy + uy * 185.0))
     rasterDisc(GAME_FRAME, W, H, ax, ay, 11.0, 0x000000, 0.85)
     rasterDisc(GAME_FRAME, W, H, ax, ay, 9.0, col, 1.0)
     drawLine(ax - ux * 10.0, ay - uy * 10.0, ax + ux * 14.0, ay + uy * 14.0, 0xffffff, 2)
@@ -1138,7 +1144,7 @@ class GameState {
   }
 
   onStep(nowMs: f64): void {
-    const dt: f64 = this.lastStepMs > 0.0 ? Math.min(0.1, (nowMs - this.lastStepMs) / 1000.0) : 0.016
+    const dt: f64 = this.lastStepMs > 0.0 ? fmin(0.1, (nowMs - this.lastStepMs) / 1000.0) : 0.016
     this.lastStepMs = nowMs
     this.nowTime = nowMs
 
@@ -1152,14 +1158,14 @@ class GameState {
       entVX[i] = entVX[i] + (entX[i] - entVX[i]) * f
       entVY[i] = entVY[i] + (entY[i] - entVY[i]) * f
       if (entSwing[i] > 0.0) {
-        entSwing[i] = Math.max(0.0, entSwing[i] - dt * 3.0)
+        entSwing[i] = fmax(0.0, entSwing[i] - dt * 3.0)
       }
     }
     let targetLean: f64 = 0.0
     if (this.bossId !== toU32(0) && this.bossAlive) {
       const d: f64 = Math.sqrt((this.bossX - this.myVX) * (this.bossX - this.myVX) + (this.bossY - this.myVY) * (this.bossY - this.myVY))
       if (d < 700.0) {
-        targetLean = 0.35 * Math.min(1.0, (700.0 - d) / 200.0)
+        targetLean = 0.5 * fmin(1.0, (700.0 - d) / 200.0)
       }
     }
     this.camLean = this.camLean + (targetLean - this.camLean) * f * 0.25
@@ -1167,10 +1173,10 @@ class GameState {
     this.camY = this.myVY + (this.bossY - this.myVY) * this.camLean
 
     if (this.shake > 0.0) {
-      this.shake = Math.max(0.0, this.shake - dt * 1.2)
+      this.shake = fmax(0.0, this.shake - dt * 1.2)
     }
     if (this.hurtFlash > 0.0) {
-      this.hurtFlash = Math.max(0.0, this.hurtFlash - dt * 2.0)
+      this.hurtFlash = fmax(0.0, this.hurtFlash - dt * 2.0)
     }
     for (let i: i32 = 0; i < MAX_POP; i++) {
       if (popActive[i] !== 0) {
@@ -1259,7 +1265,7 @@ class GameState {
     }
 
     if (this.joined) {
-      const cd: f64 = Math.min(1.0, (this.nowTime - this.lastUseMs) / 1000.0)
+      const cd: f64 = fmin(1.0, (this.nowTime - this.lastUseMs) / 1000.0)
       if (cd < 1.0) {
         const sx: i32 = rasterPixel(this.isoX(this.myVX, this.myVY))
         const sy: i32 = rasterPixel(this.isoY(this.myVX, this.myVY)) + 6

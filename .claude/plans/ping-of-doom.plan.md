@@ -95,16 +95,16 @@ stages:
         status: completed
       - id: client-socket
         content: Give a wasm32 game a WebSocket through page imports and two nish/host/ring storage rings, written to upstream as nish/host/socket — see Nish roadmap dependencies
-        status: pending
+        status: completed
       - id: client-shell
         content: Build the Nish wasm client in client/ sharing src/core and the frame codec with the server, built into web/ by build.sh — see Client
-        status: pending
+        status: completed
       - id: client-render
         content: Render the isometric world, y-sorted sprites, boss, rings, damage numbers and screen shake — see Client
-        status: pending
+        status: completed
       - id: client-hud
         content: Add boss HP bar, catchphrase banner, compass arrow to the boss, minimap, MVP card, class pick — see Client
-        status: pending
+        status: completed
   - id: tune
     title: Tune on the official box type
     goal: Reach the NIC ceiling with the lowest p99 jitter, on AWS only in the last days to keep cost down

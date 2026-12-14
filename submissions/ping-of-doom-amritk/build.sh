@@ -11,3 +11,16 @@ mkdir -p bin build
 # --allow-panics: a site the compiler cannot prove panic-free (an index, an
 # overflow) keeps its run-time check instead of being refused.
 "$NISH" --allow-panics src/main.ts -o build/ --link bin/ping-of-doom
+
+# The browser client: client/main.ts for wasm32 -> web/wasm/game.wasm and its
+# loader game.mjs, plus nish/page/game and its two siblings in web/nish/, as the
+# package ships them. clang links it with wasm-ld (lld); client/multi3.c stands
+# in for compiler-rt, which the wasm-host profile does not link.
+PKG="$(dirname "$(dirname "$(readlink -f "$(command -v "$NISH")")")")"
+rm -rf build/wasm web/wasm web/nish
+mkdir -p build/wasm web/wasm web/nish
+"$NISH" --allow-panics client/main.ts --target wasm32 --emit-dts web/wasm/game.d.ts -o build/wasm/
+"$PKG/scripts/build.sh" build/wasm/*.ll "$PKG/runtime/runtime-wasm.c" client/multi3.c \
+  -o web/wasm/game.wasm --profile wasm-host --memory 32
+rm -f web/wasm/game.d.ts
+for f in page-game.mjs page-frame.mjs page.mjs; do cp "$PKG/runtime/$f" web/nish/; done

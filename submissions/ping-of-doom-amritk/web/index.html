@@ -1,4 +1,8 @@
 <!DOCTYPE html>
+<!-- Ping of Doom: the Nish wasm client (client/main.ts, built by build.sh into
+     wasm/). It draws the world and the HUD itself; this page adds the join
+     card, a touch stick and attack button, and the WebSocket (page-socket.mjs).
+     The plain-JS client is classic.html. -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -8,73 +12,32 @@
 <style>
   :root { --ink: #e8e4f4; --dim: #9a93b5; --gold: #ffcf5a; --blood: #ff4d5e; --bg: #0c0a14; }
   * { box-sizing: border-box; }
-  html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); color: var(--ink); font: 15px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; touch-action: none; user-select: none; -webkit-user-select: none; }
-  canvas#scene { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
-  .hud { position: fixed; pointer-events: none; }
-  #bossbar { top: 14px; left: 50%; transform: translateX(-50%); width: min(560px, 92vw); text-align: center; display: none; }
-  #bossbar .name { font-weight: 800; font-size: 20px; letter-spacing: .04em; text-shadow: 0 2px 0 #000; }
-  #bossbar .title { color: var(--dim); font-size: 13px; margin-top: -2px; }
-  #bossbar .bar { margin-top: 6px; height: 16px; border-radius: 3px; background: #2a1f33; border: 2px solid #000; box-shadow: 0 0 0 1px #5b4a6e; overflow: hidden; position: relative; }
-  #bossbar .fill { position: absolute; inset: 0 auto 0 0; background: linear-gradient(#ff6b6b, #c0283a); transition: width .25s; }
-  #bossbar .bar.rage .fill { background: linear-gradient(#ffb347, #ff3d00); animation: pulse .4s infinite alternate; }
-  #bossbar .meta { display: flex; justify-content: space-between; font-size: 12px; color: var(--dim); margin-top: 3px; }
-  @keyframes pulse { from { filter: brightness(1); } to { filter: brightness(1.5); } }
-  #banner { top: 17%; left: 0; right: 0; text-align: center; opacity: 0; transition: opacity .35s; }
-  #banner.on { opacity: 1; }
-  #banner .big { font-size: clamp(32px, 7vw, 68px); font-weight: 900; letter-spacing: .03em; text-shadow: 0 4px 0 #000, 0 0 30px rgba(255, 80, 80, .5); }
-  #banner .sub { font-size: clamp(14px, 2.4vw, 20px); color: var(--dim); }
-  #banner .line { font-size: clamp(16px, 3vw, 26px); font-style: italic; color: var(--gold); margin-top: 8px; text-shadow: 0 2px 0 #000; }
-  #stats { left: 14px; bottom: 14px; font-size: 14px; text-shadow: 0 1px 0 #000; }
-  #stats b { color: var(--gold); }
-  #feed { left: 14px; top: 14px; font-size: 13px; color: var(--dim); max-width: 34vw; text-shadow: 0 1px 0 #000; }
-  #feed div { margin-bottom: 2px; }
-  #mini { right: 14px; bottom: 14px; width: 150px; height: 150px; border: 2px solid #000; box-shadow: 0 0 0 1px #5b4a6e; background: rgba(12, 10, 20, .8); border-radius: 4px; }
-  #attack { position: fixed; right: 26px; bottom: 186px; width: 84px; height: 84px; border-radius: 50%; border: 3px solid #000; background: radial-gradient(#ff6b6b, #8e1d2c); color: #fff; font-weight: 900; font-size: 15px; display: none; }
-  #join { position: fixed; inset: 0; display: grid; place-items: center; background: radial-gradient(circle at 50% 40%, #2a1638, #0c0a14 70%); }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #000; color: var(--ink); font: 15px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; touch-action: none; user-select: none; -webkit-user-select: none; }
+  canvas#game { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; outline: none; }
+  #join { position: fixed; inset: 0; display: grid; place-items: center; background: radial-gradient(circle at 50% 40%, rgba(42, 22, 56, .92), rgba(12, 10, 20, .97) 70%); }
   #join .card { text-align: center; padding: 28px; max-width: 460px; }
   #join h1 { font-size: clamp(40px, 9vw, 72px); margin: 0; font-weight: 900; letter-spacing: .02em; text-shadow: 0 5px 0 #000, 0 0 40px rgba(255, 60, 90, .45); }
   #join h1 span { color: var(--blood); }
   #join p { color: var(--dim); }
   #join input { font: inherit; font-size: 18px; padding: 10px 14px; border-radius: 6px; border: 2px solid #5b4a6e; background: #17121f; color: var(--ink); width: 220px; text-align: center; }
   #join button { font: inherit; font-size: 18px; font-weight: 800; padding: 10px 22px; border-radius: 6px; border: 2px solid #000; background: var(--blood); color: #fff; cursor: pointer; margin-left: 6px; }
+  #join button:disabled { opacity: .5; cursor: wait; }
   #join .classes { display: flex; justify-content: center; gap: 8px; margin: 14px 0 16px; flex-wrap: wrap; }
-  #join .cls { font: inherit; font-size: 13px; font-weight: 700; padding: 7px 12px; border-radius: 6px; border: 2px solid #5b4a6e; background: #17121f; color: var(--dim); cursor: pointer; margin: 0; }
+  #join .cls { font-size: 13px; font-weight: 700; padding: 7px 12px; border: 2px solid #5b4a6e; background: #17121f; color: var(--dim); margin: 0; }
   #join .cls.on { border-color: var(--gold); color: var(--ink); background: #2a1f38; }
   #join .keys { margin-top: 18px; font-size: 13px; color: var(--dim); line-height: 1.9; }
+  #join .err { color: var(--blood); min-height: 1.4em; }
   .k { display: inline-block; min-width: 22px; padding: 0 6px; border: 1px solid #5b4a6e; border-radius: 4px; background: #17121f; color: var(--ink); }
-  #hpbar { left: 14px; bottom: 62px; width: 220px; }
-  #hpbar .lbl { font-size: 12px; color: var(--dim); text-shadow: 0 1px 0 #000; display: flex; justify-content: space-between; }
-  #hpbar .bar { height: 12px; border: 2px solid #000; box-shadow: 0 0 0 1px #5b4a6e; background: #2a1f33; border-radius: 3px; overflow: hidden; }
-  #hpbar .fill { height: 100%; background: linear-gradient(#7dffa1, #1fa35a); transition: width .2s; }
-  #hpbar.low .fill { background: linear-gradient(#ffb347, #e0452b); }
-  #hurt { position: fixed; inset: 0; pointer-events: none; box-shadow: inset 0 0 120px 30px rgba(255, 30, 50, .75); opacity: 0; transition: opacity .5s; }
-  #ghostveil { position: fixed; inset: 0; pointer-events: none; background: radial-gradient(circle, transparent 35%, rgba(120, 160, 255, .28)); backdrop-filter: grayscale(.7); display: none; }
-  #mvp { top: 44%; left: 50%; transform: translateX(-50%) scale(.9); min-width: 280px; padding: 14px 20px; background: rgba(12, 10, 20, .9); border: 2px solid #000; box-shadow: 0 0 0 1px var(--gold), 0 10px 40px rgba(0,0,0,.6); border-radius: 8px; opacity: 0; transition: opacity .35s, transform .35s; text-align: center; }
-  #mvp.on { opacity: 1; transform: translateX(-50%) scale(1); }
-  #mvp h3 { margin: 0 0 8px; font-size: 13px; letter-spacing: .2em; color: var(--gold); }
-  #mvp .row { display: flex; gap: 14px; justify-content: space-between; font-size: 16px; padding: 3px 0; }
-  #mvp .row.me { color: var(--gold); font-weight: 800; }
-  #mvp .row b { font-variant-numeric: tabular-nums; }
-  #mvp .you { margin-top: 8px; font-size: 13px; color: var(--dim); }
+  #stick { position: fixed; width: 120px; height: 120px; margin: -60px 0 0 -60px; border-radius: 50%; border: 2px solid rgba(255, 255, 255, .35); background: rgba(12, 10, 20, .35); display: none; pointer-events: none; }
+  #stick i { position: absolute; left: 50%; top: 50%; width: 48px; height: 48px; margin: -24px 0 0 -24px; border-radius: 50%; background: rgba(255, 207, 90, .7); }
+  #attack { position: fixed; right: 26px; bottom: 150px; width: 84px; height: 84px; border-radius: 50%; border: 3px solid #000; background: radial-gradient(#ff6b6b, #8e1d2c); color: #fff; font: 900 15px system-ui, sans-serif; display: none; touch-action: none; }
   #gone { position: fixed; inset: 0; display: none; place-items: center; background: rgba(0, 0, 0, .7); text-align: center; }
+  #gone button { font: inherit; font-weight: 800; padding: 8px 18px; border-radius: 6px; border: 2px solid #000; background: var(--blood); color: #fff; cursor: pointer; }
 </style>
 </head>
 <body>
-<canvas id="scene"></canvas>
-<div id="bossbar" class="hud">
-  <div class="name"></div>
-  <div class="title"></div>
-  <div class="bar"><div class="fill"></div></div>
-  <div class="meta"><span class="hp"></span><span class="time"></span></div>
-</div>
-<div id="banner" class="hud"><div class="big"></div><div class="sub"></div><div class="line"></div></div>
-<div id="feed" class="hud"></div>
-<div id="stats" class="hud"></div>
-<canvas id="mini" class="hud" width="150" height="150"></canvas>
-<div id="hpbar" class="hud"><div class="lbl"><span>HP</span><span class="v">100</span></div><div class="bar"><div class="fill" style="width:100%"></div></div></div>
-<div id="hurt"></div>
-<div id="ghostveil"></div>
-<div id="mvp" class="hud"><h3>TOP DAMAGE</h3><div class="rows"></div><div class="you"></div></div>
+<canvas id="game"></canvas>
+<div id="stick"><i></i></div>
 <button id="attack">ATTACK</button>
 <div id="join">
   <form class="card" id="join-form">
@@ -86,11 +49,121 @@
       <button type="button" class="cls" data-c="2">Ranger</button>
       <button type="button" class="cls" data-c="3">Cleric</button>
     </div>
-    <input id="name" maxlength="16" placeholder="your name" autocomplete="off"><button>Play</button>
-    <div class="keys"><span class="k">W</span><span class="k">A</span><span class="k">S</span><span class="k">D</span> walk · <span class="k">F</span> run to the boss · <span class="k">Space</span> or click to attack<br>step out of the red rings before they hit</div>
+    <input id="name" maxlength="16" placeholder="your name" autocomplete="off"><button id="play" disabled>Play</button>
+    <div class="err" id="err"></div>
+    <div class="keys"><span class="k">W</span><span class="k">A</span><span class="k">S</span><span class="k">D</span> or arrows walk · <span class="k">F</span> run to the boss · <span class="k">Space</span> or click to attack<br>step out of the red rings before they hit</div>
   </form>
 </div>
 <div id="gone"><div><h2>Disconnected</h2><p>The server closed the connection.</p><button onclick="location.reload()">Reload</button></div></div>
-<script type="module" src="game.js"></script>
+<script type="module">
+  import { startGame } from "./nish/page-game.mjs";
+  import * as wasmLoader from "./wasm/game.mjs";
+  import { attachSocket } from "./page-socket.mjs";
+
+  const $ = (id) => document.getElementById(id);
+  const canvas = $("game");
+  let socket = null;
+  let mod = null;
+
+  // CLIENT_UI words (client/main.ts): 0 wantJoin, 1 nameLen, 2 class, 3 joined,
+  // 4 touchActive, 5 touchDx * 1000, 6 touchDy * 1000, 7 touchAttack.
+  const ui = () => mod.views().storage.CLIENT_UI;
+
+  // The socket is pumped around each step: what arrived goes into SOCKET_IN
+  // before step reads it, and what step queued in SOCKET_OUT is sent after.
+  const loader = {
+    async load(source, imports) {
+      mod = await wasmLoader.load(source, imports);
+      socket = attachSocket(mod, { onClose: () => { $("gone").style.display = "grid"; } });
+      const step = mod.step.bind(mod);
+      return Object.create(mod, {
+        step: { value: (nowMs) => { socket.beforeStep(); step(nowMs); socket.afterStep(); } },
+      });
+    },
+  };
+
+  const keys = ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", " ", "Enter", "w", "a", "s", "d", "f"];
+  const prefer = new URLSearchParams(location.search).get("renderer") ?? undefined;
+  try {
+    globalThis.game = await startGame(canvas, "./wasm/game.wasm", {
+      loader, keys, prefer, touch: false,
+      onFallback: (from, to, reason) => console.warn(`${from} -> ${to}: ${reason}`),
+      onError: (e) => { console.error(e); $("gone").style.display = "grid"; },
+    });
+    $("play").disabled = false;
+  } catch (e) {
+    console.error(e);
+    $("err").textContent = "This browser could not start the game.";
+  }
+  const gameCanvas = () => globalThis.game?.presenter.canvas ?? canvas;
+
+  // ---- join card ----
+  let cls = 0;
+  for (const b of document.querySelectorAll(".cls")) {
+    b.onclick = () => {
+      cls = Number(b.dataset.c);
+      for (const o of document.querySelectorAll(".cls")) o.classList.toggle("on", o === b);
+    };
+  }
+  $("name").value = localStorage.getItem("pod-name") ?? "";
+  $("join-form").onsubmit = (e) => {
+    e.preventDefault();
+    if (!mod) return;
+    const name = ($("name").value.trim() || "hero").replace(/[^\x20-\x7e]/g, "").slice(0, 16) || "hero";
+    localStorage.setItem("pod-name", name);
+    const st = mod.views().storage;
+    const bytes = new Uint8Array(st.PLAYER_NAME.buffer, st.PLAYER_NAME.byteOffset, st.PLAYER_NAME.byteLength);
+    bytes.fill(0);
+    for (let i = 0; i < name.length; i++) bytes[i] = name.charCodeAt(i);
+    const u = ui();
+    u[1] = name.length;
+    u[2] = cls;
+    u[0] = 1;
+    $("join").style.display = "none";
+    gameCanvas().focus({ preventScroll: true });
+    if (matchMedia("(pointer: coarse)").matches) $("attack").style.display = "block";
+  };
+
+  // ---- touch: a stick wherever the left half is touched, and the attack button ----
+  const stick = $("stick");
+  let stickId = null, sx = 0, sy = 0;
+  const setStick = (dx, dy, on) => {
+    if (!mod) return;
+    const u = ui();
+    u[4] = on ? 1 : 0;
+    u[5] = Math.round(dx * 1000);
+    u[6] = Math.round(dy * 1000);
+  };
+  document.addEventListener("pointerdown", (e) => {
+    if (e.pointerType !== "touch" || stickId !== null || e.clientX > innerWidth / 2 || $("join").style.display !== "none") return;
+    stickId = e.pointerId; sx = e.clientX; sy = e.clientY;
+    stick.style.left = `${sx}px`; stick.style.top = `${sy}px`; stick.style.display = "block";
+    stick.firstElementChild.style.transform = "";
+    setStick(0, 0, true);
+  });
+  document.addEventListener("pointermove", (e) => {
+    if (e.pointerId !== stickId) return;
+    let dx = e.clientX - sx, dy = e.clientY - sy;
+    const d = Math.hypot(dx, dy), max = 48;
+    if (d > max) { dx = dx / d * max; dy = dy / d * max; }
+    stick.firstElementChild.style.transform = `translate(${dx}px, ${dy}px)`;
+    // a dead zone, then the stick's direction at full speed
+    if (d < 10) setStick(0, 0, true);
+    else setStick(dx / Math.hypot(dx, dy), dy / Math.hypot(dx, dy), true);
+  });
+  const endStick = (e) => {
+    if (e.pointerId !== stickId) return;
+    stickId = null;
+    stick.style.display = "none";
+    setStick(0, 0, false);
+  };
+  document.addEventListener("pointerup", endStick);
+  document.addEventListener("pointercancel", endStick);
+  $("attack").addEventListener("pointerdown", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (mod) ui()[7] = 1;
+  });
+</script>
 </body>
 </html>
