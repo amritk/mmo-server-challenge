@@ -7,7 +7,7 @@
 // WORKERS (default: the CPUs), CAP (players a worker holds, default 4096),
 // SHARE_PORTS=1 (every worker binds every port with SO_REUSEPORT; the
 // default, when WORKERS divides 16, gives each worker its own ports).
-import { getenv, monotonicNanos } from "nish:process"
+import { getenv, monotonicNanos, setCpuAffinity } from "nish:process"
 import { PreforkConfig, preforkWith } from "nish/net/prefork"
 import { createRegion, openRegion, RELEASE, unlinkRegion } from "nish/sync/shm"
 import { HDR_READY, HDR_T0, Layout } from "./shared"
@@ -45,6 +45,50 @@ const envU64 = (name: string, fallback: u64): u64 => {
     n = n * 10 + toU64(c - 48)
   }
   return n
+}
+
+const parseCpuList = (line: string): i32[] => {
+  const out: i32[] = []
+  let i: i32 = 0
+  const n: i32 = toI32(line.length)
+  while (i < n) {
+    while (i < n && (line.charCodeAt(i) < 48 || line.charCodeAt(i) > 57)) {
+      i = i + 1
+    }
+    if (i >= n) {
+      break
+    }
+    let a: i32 = 0
+    while (i < n && line.charCodeAt(i) >= 48 && line.charCodeAt(i) <= 57) {
+      a = a * 10 + (toI32(line.charCodeAt(i)) - 48)
+      i = i + 1
+    }
+    let b: i32 = a
+    if (i < n && line.charCodeAt(i) === 45) {
+      i = i + 1
+      b = 0
+      while (i < n && line.charCodeAt(i) >= 48 && line.charCodeAt(i) <= 57) {
+        b = b * 10 + (toI32(line.charCodeAt(i)) - 48)
+        i = i + 1
+      }
+    }
+    for (let c: i32 = a; c <= b; c++) {
+      out.push(c)
+    }
+  }
+  return out
+}
+
+const pinWorker = (worker: i32): void => {
+  const list: string | null = getenv("PIN_CPUS")
+  if (list !== null && list.length > 0) {
+    const cpus: i32[] = parseCpuList(list)
+    if (toI32(cpus.length) > 0) {
+      setCpuAffinity(cpus[worker % toI32(cpus.length)])
+      return
+    }
+  }
+  setCpuAffinity(worker)
 }
 
 export const main = (): i32 => {
@@ -91,6 +135,9 @@ export const main = (): i32 => {
     return r === -1 ? 0 : 1
   }
 
+  if (envInt("PIN", 1) !== 0) {
+    pinWorker(worker)
+  }
   const opened = openRegion(name)
   if (opened.isErr()) {
     console.error(`ping-of-doom worker ${worker}: region ${name}: ${opened.error.message}`)

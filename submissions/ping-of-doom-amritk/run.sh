@@ -6,4 +6,8 @@ set -euo pipefail
 cd "$(dirname "$0")"
 export PORT="${PORT:-7000}"
 export HOTSPOT_SEED="${HOTSPOT_SEED:-1}"
+if [ -z "${PIN_CPUS:-}" ] && [ -r /proc/self/status ]; then
+  PIN_CPUS="$(awk '/^Cpus_allowed_list:/{print $2}' /proc/self/status)"
+  export PIN_CPUS
+fi
 exec ./bin/ping-of-doom

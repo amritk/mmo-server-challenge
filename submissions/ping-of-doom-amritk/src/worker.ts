@@ -16,7 +16,7 @@
 // phase comes round and it is no longer in range. A freed slot is held empty
 // for QUARANTINE ticks, so that every viewer's bit for it is cleared before
 // another player takes it.
-import { pollAdd, pollCreate, pollWait, udpBind, udpRecvFrom, udpSendBatch, udpSendTo, netSetOption, NET_SO_RCVBUF, NET_SO_SNDBUF } from "nish:net"
+import { pollAdd, pollCreate, pollWait, udpBind, udpRecvBatch, udpSendBatch, udpSendTo, netSetOption, NET_SO_RCVBUF, NET_SO_SNDBUF } from "nish:net"
 import { monotonicNanos } from "nish:process"
 import { copyBytes } from "nish/bytes"
 import { uncheckedGet, uncheckedSet } from "nish:unsafe"
@@ -41,6 +41,8 @@ const SEG: i32 = 1400
  * lower jitter than one 1,024-message batch at the end of the tick (23k).
  */
 const BATCH: i32 = 64
+const RECV_BATCH: i32 = 64
+const RECV_STRIDE: i32 = 2048
 /** The shared output buffer: players are packed back to back until it is flushed. */
 const OUT_CAP: i32 = SEG * 8192
 const SEED_SALT: u64 = 0x5eed12349abcdef1
@@ -75,6 +77,8 @@ const X_BOSS_END: i32 = 0xa4
 const X_RUMBLE: i32 = 0xa5
 const X_RING: i32 = 0xa2
 const X_ME: i32 = 0xa6
+// Ping of Doom extensions, client to server
+const C_CLASS: i32 = 0xb0
 /** The unreliable BOSS frame goes out every this many ticks (4 Hz). */
 const BOSS_EVERY: i32 = 5
 /** How long a USE's attack pose shows in the flags byte. */
@@ -172,8 +176,9 @@ export class Worker {
   loop: i32 = -1
   ready: i32[]
   rbuf: u8[]
-  from: u8[]
-  meta: i32[]
+  rLens: i32[]
+  rFrom: u8[]
+  replyTo: u8[]
   small: u8[]
 
   // sessions and players, by local slot
@@ -309,9 +314,10 @@ export class Worker {
     const cap = cfg.cap
     const gs = lay.gs
     this.ready = new Array<i32>(128)
-    this.rbuf = new Array<u8>(65536)
-    this.from = new Array<u8>(18)
-    this.meta = new Array<i32>(2)
+    this.rbuf = new Array<u8>(RECV_BATCH * RECV_STRIDE)
+    this.rLens = new Array<i32>(RECV_BATCH)
+    this.rFrom = new Array<u8>(RECV_BATCH * 18)
+    this.replyTo = new Array<u8>(18)
     this.small = new Array<u8>(64)
     this.state = new Array<i32>(cap)
     this.sess = new Array<u32>(cap)
@@ -435,11 +441,17 @@ export class Worker {
     for (let k: i32 = 0; k < toI32(this.fds.length); k++) {
       const fd: i32 = this.fds[k]
       while (true) {
-        const n: i32 = udpRecvFrom(fd, this.rbuf, 0, 2048, this.from, this.meta)
-        if (n < 0) {
+        const r: Result<i32, i32> = udpRecvBatch(fd, this.rbuf, RECV_STRIDE, RECV_BATCH, this.rLens, this.rFrom)
+        if (!r.ok || r.value <= 0) {
           break
         }
-        this.onDatagram(k, n)
+        const cnt: i32 = r.value
+        for (let i: i32 = 0; i < cnt; i++) {
+          this.onDatagram(k, i * RECV_STRIDE, this.rLens[i], i * 18)
+        }
+        if (cnt < RECV_BATCH) {
+          break
+        }
       }
     }
   }
@@ -456,27 +468,30 @@ export class Worker {
     return mix64(key ^ mix64(nonce ^ toU64(epoch) ^ this.secret))
   }
 
-  sameAddr(l: i32): boolean {
+  sameAddr(l: i32, foff: i32): boolean {
     const o: i32 = l * 18
     for (let i: i32 = 0; i < 18; i++) {
-      if (this.addr[o + i] !== this.from[i]) {
+      if (this.addr[o + i] !== this.rFrom[foff + i]) {
         return false
       }
     }
     return true
   }
 
-  reply(k: i32, n: i32): void {
-    udpSendTo(this.fds[k], this.small, 0, n, this.from, 0, 0)
+  reply(k: i32, n: i32, foff: i32): void {
+    for (let i: i32 = 0; i < 18; i++) {
+      this.replyTo[i] = this.rFrom[foff + i]
+    }
+    udpSendTo(this.fds[k], this.small, 0, n, this.replyTo, 0, 0)
   }
 
-  onDatagram(k: i32, n: i32): void {
+  onDatagram(k: i32, off: i32, n: i32, foff: i32): void {
     if (n < 1) {
       return
     }
-    const kind: i32 = toI32(this.rbuf[0])
+    const kind: i32 = toI32(this.rbuf[off])
     if (kind === K_DATA) {
-      this.onData(k, n)
+      this.onData(k, off, n, foff)
       return
     }
     const epoch: i32 = toI32(this.tick / 200)
@@ -484,21 +499,21 @@ export class Worker {
       if (n < 32) {
         return
       }
-      const nonce: u64 = get64(this.rbuf, 1)
-      const key: u64 = this.addrHash(this.from, 0)
+      const nonce: u64 = get64(this.rbuf, off + 1)
+      const key: u64 = this.addrHash(this.rFrom, foff)
       this.small[0] = toU8(K_CHALLENGE)
       put64(this.small, 1, nonce)
       put64(this.small, 9, this.cookie(key, nonce, epoch))
-      this.reply(k, 17)
+      this.reply(k, 17, foff)
       return
     }
     if (kind === K_CONNECT) {
       if (n < 17) {
         return
       }
-      const nonce: u64 = get64(this.rbuf, 1)
-      const ck: u64 = get64(this.rbuf, 9)
-      const key: u64 = this.addrHash(this.from, 0)
+      const nonce: u64 = get64(this.rbuf, off + 1)
+      const ck: u64 = get64(this.rbuf, off + 9)
+      const key: u64 = this.addrHash(this.rFrom, foff)
       if (ck !== this.cookie(key, nonce, epoch) && ck !== this.cookie(key, nonce, epoch - 1)) {
         return
       }
@@ -506,13 +521,13 @@ export class Worker {
       let l: i32 = -1
       for (let i: i32 = 0; i < this.hw; i++) {
         const st: i32 = this.state[i]
-        if ((st === ST_CONNECTED || st === ST_JOINED) && this.addrKey[i] === key && this.nonce[i] === nonce && this.sameAddr(i)) {
+        if ((st === ST_CONNECTED || st === ST_JOINED) && this.addrKey[i] === key && this.nonce[i] === nonce && this.sameAddr(i, foff)) {
           l = i
           break
         }
       }
       if (l < 0) {
-        l = this.open(k, key, nonce)
+        l = this.open(k, key, nonce, foff)
         if (l < 0) {
           return
         }
@@ -520,14 +535,14 @@ export class Worker {
       this.small[0] = toU8(K_ACCEPT)
       put64(this.small, 1, nonce)
       put32(this.small, 9, this.sess[l])
-      this.reply(k, 13)
+      this.reply(k, 13, foff)
       return
     }
     if (kind === K_BYE) {
       if (n < 5) {
         return
       }
-      const l: i32 = this.slotOf(get32(this.rbuf, 1))
+      const l: i32 = this.slotOf(get32(this.rbuf, off + 1), foff)
       if (l >= 0) {
         this.close(l)
       }
@@ -535,20 +550,20 @@ export class Worker {
   }
 
   /** The local slot of a session this worker holds from this address, or -1. */
-  slotOf(session: u32): i32 {
+  slotOf(session: u32, foff: i32): i32 {
     const g: i32 = toI32(session & 0xffff)
     const l: i32 = g - this.me * this.cap
     if (l < 0 || l >= this.cap) {
       return -1
     }
     const st: i32 = this.state[l]
-    if ((st !== ST_CONNECTED && st !== ST_JOINED) || this.sess[l] !== session || !this.sameAddr(l)) {
+    if ((st !== ST_CONNECTED && st !== ST_JOINED) || this.sess[l] !== session || !this.sameAddr(l, foff)) {
       return -1
     }
     return l
   }
 
-  open(k: i32, key: u64, nonce: u64): i32 {
+  open(k: i32, key: u64, nonce: u64, foff: i32): i32 {
     if (this.freeN === 0) {
       return -1
     }
@@ -568,7 +583,7 @@ export class Worker {
     this.state[l] = ST_CONNECTED
     this.sock[l] = k
     for (let i: i32 = 0; i < 18; i++) {
-      this.addr[l * 18 + i] = this.from[i]
+      this.addr[l * 18 + i] = this.rFrom[foff + i]
     }
     this.addrKey[l] = key
     this.nonce[l] = nonce
@@ -587,7 +602,7 @@ export class Worker {
     this.ghostUntil[l] = 0
     this.hpDirty[l] = 0
     this.hurtBy[l] = 0
-    this.flags[l] = toU8(3 << 3)
+    this.flags[l] = toU8((3 << 3) | (g & 3))
     this.lastUse[l] = -1000
     this.balance[l] = 0
     this.fightDmg[l] = 0
@@ -625,17 +640,17 @@ export class Worker {
     this.quarUntil[l] = this.tick + QUARANTINE
   }
 
-  onData(k: i32, n: i32): void {
+  onData(k: i32, off: i32, n: i32, foff: i32): void {
     if (n < DATA_HDR) {
       return
     }
-    const l: i32 = this.slotOf(get32(this.rbuf, 1))
+    const l: i32 = this.slotOf(get32(this.rbuf, off + 1), foff)
     if (l < 0) {
       return
     }
     this.lastRx[l] = this.tick
     // acks: everything below `ack` has arrived
-    const ack: u32 = get32(this.rbuf, 5)
+    const ack: u32 = get32(this.rbuf, off + 5)
     while (this.relCount[l] > 0) {
       const c: i32 = this.relQ[l * RELQ + this.relHead[l]]
       if (this.chSeq[c] >= ack) {
@@ -646,16 +661,17 @@ export class Worker {
       this.relHead[l] = (this.relHead[l] + 1) % RELQ
       this.relCount[l] = this.relCount[l] - 1
     }
-    const nrel: i32 = get16(this.rbuf, 19)
-    let p: i32 = DATA_HDR
+    const nrel: i32 = get16(this.rbuf, off + 19)
+    const end: i32 = off + n
+    let p: i32 = off + DATA_HDR
     for (let r: i32 = 0; r < nrel; r++) {
-      if (p + REL_HDR > n) {
+      if (p + REL_HDR > end) {
         return
       }
       const seq: u32 = get32(this.rbuf, p)
       const len: i32 = get16(this.rbuf, p + 4)
       p = p + REL_HDR
-      if (p + len > n) {
+      if (p + len > end) {
         return
       }
       if (seq === this.recvNext[l]) {
@@ -685,6 +701,10 @@ export class Worker {
       const plen: i32 = len - 1
       p = p + 2 + len
       if (op >= EXT_FIRST) {
+        if (op === C_CLASS && this.state[l] === ST_JOINED && plen === 1) {
+          const cls: i32 = toI32(this.rbuf[a]) & 3
+          this.flags[l] = toU8((toI32(this.flags[l]) & 0xfc) | cls)
+        }
         continue
       }
       if (this.state[l] !== ST_JOINED) {

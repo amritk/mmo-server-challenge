@@ -53,7 +53,7 @@ case "$WHO" in
 esac
 
 ulimit -n 1000000 2>/dev/null || ulimit -n "$(ulimit -Hn)"
-PORT="$PORT" HOTSPOT_SEED="$SEED" taskset -c "$SERVER_CPUS" "${SERVER[@]}" > "$OUT/server.log" 2>&1 &
+PORT="$PORT" HOTSPOT_SEED="$SEED" PIN_CPUS="$SERVER_CPUS" PIN="${PIN:-1}" taskset -c "$SERVER_CPUS" "${SERVER[@]}" > "$OUT/server.log" 2>&1 &
 SPID=$!
 # set -e also runs inside the trap: pkill -P fails when the server has no
 # children (Tidepool), and that must not skip the kills after it

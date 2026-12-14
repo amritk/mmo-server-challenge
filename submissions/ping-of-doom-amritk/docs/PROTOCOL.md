@@ -18,7 +18,7 @@ Each 60 s hotspot period (`[1200k, 1200(k+1))`) has one boss, standing on the ho
 
 | Bits | Player (`STATE`, `TICK_END`) | Boss (`STATE`) |
 |---|---|---|
-| 0–1 | class (not yet used: 0) | phase: 0 above 2/3 HP, 1 above 1/3, 2 below, 3 dead |
+| 0–1 | class: 0 Warrior, 1 Mage, 2 Ranger, 3 Cleric | phase: 0 above 2/3 HP, 1 above 1/3, 2 below, 3 dead |
 | 2 | ghost: at 0 HP, deals no damage | enraged (period tick ≥ 1,140) |
 | 3–4 | HP quarter, 0–3 (100 HP is 3) | HP quarter, 0–3 |
 | 5–7 | action for 10 ticks after a USE: 1 attack, 2 crit (rare, epic), 3 mega-crit (legendary, mythic) | 0 |
@@ -35,7 +35,13 @@ Each 60 s hotspot period (`[1200k, 1200(k+1))`) has one boss, standing on the ho
 | `0xA5` | `RUMBLE` | reliable | `u8 nextKind, f32 x, f32 y, u32 landTick` | everyone at period tick 1,000: where the next boss lands |
 | `0xA6` | `ME` | reliable | `u8 hp, u16 ring (0 for a revive), u32 reviveTick (0 alive)` | to you, when your HP changes |
 
-Planned: `0xA8 CHAT`, `0xB0 CLASS` (client to server).
+## Client to server
+
+| Op | Name | Lane | Payload | When |
+|---|---|---|---|---|
+| `0xB0` | `CLASS` | reliable | `u8 class` (`0` Warrior, `1` Mage, `2` Ranger, `3` Cleric; masked `& 3`) | after `WELCOME`, whenever the player picks a class |
+
+Planned: `0xA8 CHAT`.
 
 ## Damage
 

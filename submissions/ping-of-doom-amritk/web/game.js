@@ -5,7 +5,7 @@
 import { ROSTER } from './roster.js';
 
 // ------------------------------------------------------------ protocol
-const C = { HELLO: 1, MOVE: 2, USE: 3 };
+const C = { HELLO: 1, MOVE: 2, USE: 3, CLASS: 0xb0 };
 const S = { WELCOME: 0x81, STATE: 0x82, LEAVE: 0x83, INFO: 0x84, RESULT: 0x85, HOTSPOT: 0x86, TICK_END: 0x87, REJECT: 0x88 };
 const X = { BOSS_SPAWN: 0xa0, BOSS: 0xa1, RING: 0xa2, HIT: 0xa3, BOSS_END: 0xa4, RUMBLE: 0xa5, ME: 0xa6 };
 const HP_MAX = 100;
@@ -19,6 +19,7 @@ const enc = new TextEncoder();
 const dec = new TextDecoder();
 class W {
   constructor(op) { this.op = op; this.b = []; }
+  u8(v) { this.b.push(v & 255); return this; }
   u32(v) { this.b.push(v & 255, (v >>> 8) & 255, (v >>> 16) & 255, (v >>> 24) & 255); return this; }
   f32(v) { this.b.push(...new Uint8Array(new Float32Array([v]).buffer)); return this; }
   str(s) { const a = enc.encode(s).slice(0, 16); this.b.push(a.length, ...a); return this; }
@@ -37,7 +38,7 @@ class R {
 // ------------------------------------------------------------ state
 let ws = null;
 let rx = new Uint8Array(0);
-const me = { id: 0, x: 5000, y: 5000, vx: 5000, vy: 5000, flags: 0, name: '', joined: false, hp: HP_MAX, reviveAt: 0 };
+const me = { id: 0, x: 5000, y: 5000, vx: 5000, vy: 5000, flags: 0, name: '', cls: 0, joined: false, hp: HP_MAX, reviveAt: 0 };
 // read by dev tests: a headless browser cannot see module scope
 window.__pod = { me, dir: () => dir, rings: () => rings.size };
 let tick = 0;
@@ -90,6 +91,7 @@ function handle(op, r) {
   switch (op) {
     case S.WELCOME:
       me.id = r.u32(); tick = r.u32(); me.x = me.vx = r.f32(); me.y = me.vy = r.f32(); me.name = r.str(); me.joined = true;
+      send(new W(C.CLASS).u8(me.cls));
       feed(`You joined as <b>${esc(me.name)}</b>. Find the boss.`);
       break;
     case S.STATE: {
@@ -373,9 +375,11 @@ function ring(x, y, rad, color, width, dash) {
   ctx.restore();
 }
 
+const CLASS_COLORS = ['#d9534f', '#9b6bff', '#43b581', '#5bc0de'];
 function player(e, self) {
   const [sx, sy] = iso(e.vx, e.vy);
   const s = K * (self ? 1.15 : 1);
+  const cls = e.flags & 3;
   const ghost = (e.flags & 4) !== 0;
   if (ghost) {
     // a pale, floating wisp
@@ -391,13 +395,30 @@ function player(e, self) {
   }
   ctx.fillStyle = 'rgba(0,0,0,.35)';
   ctx.beginPath(); ctx.ellipse(sx, sy, 5 * s, 2.5 * s, 0, 0, 7); ctx.fill();
-  const hue = self ? 48 : hash(e.id) % 360;
   const act = e.flags >> 5;
   const lean = e.swing > 0 ? Math.sin(e.swing * Math.PI) * 4 * s : 0;
-  ctx.fillStyle = `hsl(${hue} ${self ? 95 : 55}% ${self ? 60 : 52}%)`;
+  ctx.fillStyle = self ? '#ffcf5a' : CLASS_COLORS[cls];
   ctx.beginPath(); ctx.roundRect(sx - 3.5 * s + lean * 0.3, sy - 14 * s, 7 * s, 13 * s, 3 * s); ctx.fill();
   ctx.fillStyle = '#f2d6b3';
   ctx.beginPath(); ctx.arc(sx + lean * 0.5, sy - 16 * s, 3 * s, 0, 7); ctx.fill();
+  // class headgear / emblem
+  if (cls === 1) {
+    // Mage: pointed hat
+    ctx.fillStyle = '#6f42c1';
+    ctx.beginPath(); ctx.moveTo(sx - 4 * s + lean * 0.5, sy - 18 * s); ctx.lineTo(sx + lean * 0.5, sy - 25 * s); ctx.lineTo(sx + 4 * s + lean * 0.5, sy - 18 * s); ctx.closePath(); ctx.fill();
+  } else if (cls === 2) {
+    // Ranger: hood
+    ctx.fillStyle = '#2d8659';
+    ctx.beginPath(); ctx.arc(sx + lean * 0.5, sy - 16.5 * s, 3.4 * s, Math.PI, 0); ctx.fill();
+  } else if (cls === 3) {
+    // Cleric: halo
+    ctx.strokeStyle = '#ffec99'; ctx.lineWidth = Math.max(1, 0.9 * s);
+    ctx.beginPath(); ctx.ellipse(sx + lean * 0.5, sy - 21 * s, 3.2 * s, 1.1 * s, 0, 0, 7); ctx.stroke();
+  } else {
+    // Warrior: helm crest
+    ctx.fillStyle = '#c9302c';
+    ctx.fillRect(sx - 1 * s + lean * 0.5, sy - 21 * s, 2 * s, 3 * s);
+  }
   if (act > 0) {
     // weapon swing; brighter for crits
     ctx.strokeStyle = act === 3 ? '#ff4dff' : act === 2 ? '#ffcf5a' : '#e8e4f4';
@@ -594,6 +615,13 @@ function frame(now) {
 }
 requestAnimationFrame(frame);
 
+for (const btn of document.querySelectorAll('#classes .cls')) {
+  btn.addEventListener('click', () => {
+    for (const b of document.querySelectorAll('#classes .cls')) b.classList.remove('on');
+    btn.classList.add('on');
+    me.cls = Number(btn.dataset.c) & 3;
+  });
+}
 $('#join-form').addEventListener('submit', (e) => {
   e.preventDefault();
   connect($('#name').value.trim() || 'hero');
