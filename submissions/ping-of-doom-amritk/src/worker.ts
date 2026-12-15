@@ -248,8 +248,7 @@ export class Worker {
   wpo: i32
   vsum: u64[]
   spo: i32
-  stamp: i32[]
-  tok: i32 = 0
+  seen: u64[]
   emit: i32[]
   emitN: i32 = 0
   leaves: u32[]
@@ -416,7 +415,7 @@ export class Worker {
     this.vis = new Array<u64>(cap * this.wpo)
     this.spo = toI32((this.wpo + 63) / 64)
     this.vsum = new Array<u64>(cap * this.spo)
-    this.stamp = new Array<i32>(gs)
+    this.seen = new Array<u64>(this.wpo)
     this.emit = new Array<i32>(gs + 1)
     this.leaves = new Array<u32>(gs + 1)
     this.out = new Array<u8>(OUT_CAP)
@@ -1575,21 +1574,16 @@ export class Worker {
     const due: i32 = this.tick & 3
     const base: i32 = l * this.wpo
     const sbase: i32 = l * this.spo
-    this.tok = this.tok + 1
-    if (this.tok > 2000000000) {
-      this.tok = 1
-      for (let i: i32 = 0; i < this.gs; i++) {
-        this.stamp[i] = 0
-      }
-    }
-    const tok: i32 = this.tok
     const st: i32[] = this.bstart
     const gxa: f32[] = this.gx
     const gya: f32[] = this.gy
     const gsl: i32[] = this.gslot
     const vis: u64[] = this.vis
     const vsum: u64[] = this.vsum
-    const stamp: i32[] = this.stamp
+    const seen: u64[] = this.seen
+    for (let i: i32 = 0; i < this.wpo; i++) {
+      uncheckedSet(seen, i, toU64(0))
+    }
     const emit: i32[] = this.emit
     let en: i32 = 0
     const cr: i32 = cellOf(y)
@@ -1598,15 +1592,28 @@ export class Worker {
     const nr1: i32 = cr < GRID - 1 ? cr + 1 : GRID - 1
     const nc0: i32 = cc > 0 ? cc - 1 : 0
     const nc1: i32 = cc < GRID - 1 ? cc + 1 : GRID - 1
-    // near (non-due phases): 3x3 cells within 50
-    for (let ph: i32 = 0; ph < 4; ph++) {
-      if (ph === due) {
+    // near (non-due phases): 3x3 cells tightened to the 50-unit circle chord per row
+    for (let r: i32 = nr0; r <= nr1; r++) {
+      let ndy: f32 = 0
+      if (r < cr) {
+        ndy = y - toF32((r + 1) * 50)
+      } else if (r > cr) {
+        ndy = toF32(r * 50) - y
+      }
+      const nrem2: f32 = NEAR2 - ndy * ndy
+      if (nrem2 < toF32(0)) {
         continue
       }
-      for (let r: i32 = nr0; r <= nr1; r++) {
+      const nMaxDx: f32 = toF32(Math.sqrt(toF64(nrem2)))
+      const rc0: i32 = cellOf(x - nMaxDx)
+      const rc1: i32 = cellOf(x + nMaxDx)
+      for (let ph: i32 = 0; ph < 4; ph++) {
+        if (ph === due) {
+          continue
+        }
         const kb: i32 = (ph * GRID + r) * GRID
-        const a: i32 = uncheckedGet(st, kb + nc0)
-        const b: i32 = uncheckedGet(st, kb + nc1 + 1)
+        const a: i32 = uncheckedGet(st, kb + rc0)
+        const b: i32 = uncheckedGet(st, kb + rc1 + 1)
         for (let k: i32 = a; k < b; k++) {
           const ex: f32 = uncheckedGet(gxa, k) - x
           const ey: f32 = uncheckedGet(gya, k) - y
@@ -1642,16 +1649,17 @@ export class Worker {
         if (g === self) {
           continue
         }
-        const wi: i32 = base + (g >> 6)
+        const widx: i32 = g >> 6
+        const wi: i32 = base + widx
         const bit: u64 = toU64(1) << toU64(g & 63)
         const word: u64 = uncheckedGet(vis, wi)
         if ((word & bit) === toU64(0)) {
           uncheckedSet(vis, wi, word | bit)
           const si: i32 = sbase + (g >> 12)
-          uncheckedSet(vsum, si, uncheckedGet(vsum, si) | (toU64(1) << toU64((g >> 6) & 63)))
+          uncheckedSet(vsum, si, uncheckedGet(vsum, si) | (toU64(1) << toU64(widx & 63)))
           this.infoTo(l, g)
         }
-        uncheckedSet(stamp, g, tok)
+        uncheckedSet(seen, widx, uncheckedGet(seen, widx) | bit)
         uncheckedSet(emit, en, k)
         en = en + 1
       }
@@ -1660,9 +1668,21 @@ export class Worker {
     {
       const r0: i32 = cellOf(y - 151)
       const r1: i32 = cellOf(y + 151)
-      const c0: i32 = cellOf(x - 151)
-      const c1: i32 = cellOf(x + 151)
       for (let r: i32 = r0; r <= r1; r++) {
+        // tighten horizontal column span to the exact circle chord for row `r` (skips empty corner cells)
+        let rdy: f32 = 0
+        if (r < cr) {
+          rdy = y - toF32((r + 1) * 50)
+        } else if (r > cr) {
+          rdy = toF32(r * 50) - y
+        }
+        const rem2: f32 = KEEP2 - rdy * rdy
+        if (rem2 < toF32(0)) {
+          continue
+        }
+        const maxDx: f32 = toF32(Math.sqrt(toF64(rem2)))
+        const c0: i32 = cellOf(x - maxDx)
+        const c1: i32 = cellOf(x + maxDx)
         const kb: i32 = (due * GRID + r) * GRID
         const inMid: boolean = r >= nr0 && r <= nr1
         for (let pass: i32 = 0; pass < 2; pass++) {
@@ -1690,7 +1710,8 @@ export class Worker {
               continue
             }
             const g: i32 = uncheckedGet(gsl, k)
-            const wi: i32 = base + (g >> 6)
+            const widx: i32 = g >> 6
+            const wi: i32 = base + widx
             const bit: u64 = toU64(1) << toU64(g & 63)
             const word: u64 = uncheckedGet(vis, wi)
             if ((word & bit) === toU64(0)) {
@@ -1699,10 +1720,10 @@ export class Worker {
               }
               uncheckedSet(vis, wi, word | bit)
               const si: i32 = sbase + (g >> 12)
-              uncheckedSet(vsum, si, uncheckedGet(vsum, si) | (toU64(1) << toU64((g >> 6) & 63)))
+              uncheckedSet(vsum, si, uncheckedGet(vsum, si) | (toU64(1) << toU64(widx & 63)))
               this.infoTo(l, g)
             }
-            uncheckedSet(stamp, g, tok)
+            uncheckedSet(seen, widx, uncheckedGet(seen, widx) | bit)
             uncheckedSet(emit, en, k)
             en = en + 1
           }
@@ -1737,8 +1758,8 @@ export class Worker {
       }
     }
     this.emitN = en
-    // leaves: the due phase's slots in view that were not stamped; only the
-    // words the summary marks as holding anyone
+    // leaves: the due phase's slots in view that were not seen this tick,
+    // computed 16 slots at a time with bitwise AND-NOT against the L1-hot `seen` bitset
     let ln: i32 = bossLeft ? 1 : 0
     const leaves: u32[] = this.leaves
     const mask: u64 = PHASE_MASK << toU64(due)
@@ -1750,22 +1771,19 @@ export class Worker {
         sw = sw & (sw - toU64(1))
         const i: i32 = si * 64 + sb
         const wv0: u64 = uncheckedGet(vis, base + i)
-        let w: u64 = wv0 & mask
-        let wv: u64 = wv0
-        while (w !== toU64(0)) {
-          const b: i32 = Math.ctz64(w)
-          w = w & (w - toU64(1))
-          const g: i32 = i * 64 + b
-          if (uncheckedGet(stamp, g) !== tok) {
-            wv = wv & ~(toU64(1) << toU64(b))
-            uncheckedSet(leaves, ln, this.wid[g])
-            ln = ln + 1
-          }
-        }
-        if (wv !== wv0) {
+        const left: u64 = (wv0 & mask) & ~uncheckedGet(seen, i)
+        if (left !== toU64(0)) {
+          const wv: u64 = wv0 & ~left
           uncheckedSet(vis, base + i, wv)
           if (wv === toU64(0)) {
             swNew = swNew & ~(toU64(1) << toU64(sb))
+          }
+          let w: u64 = left
+          while (w !== toU64(0)) {
+            const b: i32 = Math.ctz64(w)
+            w = w & (w - toU64(1))
+            uncheckedSet(leaves, ln, this.wid[i * 64 + b])
+            ln = ln + 1
           }
         }
       }
@@ -1954,6 +1972,9 @@ export class Worker {
    */
   flush(k: i32): void {
     const n: i32 = this.bN[k]
+    if (n === 0) {
+      return
+    }
     const base: i32 = k * BATCH
     let i: i32 = 0
     while (i < n) {
