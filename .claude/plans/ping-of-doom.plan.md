@@ -31,8 +31,8 @@ stages:
         content: src/core.ts — f32-exact movement, splitmix64 hotspot path, USE odds — checked bit for bit against crates/common by dev/core-check.sh — see Core in Nish
         status: completed
       - id: core-conformance
-        content: Pass tide-bot --mode check locally (done, CONFORMANT under the new name) and in a CI-equivalent ubuntu 24.04 container — see Verification
-        status: in_progress
+        content: Pass tide-bot --mode check locally (done, CONFORMANT under the new name) and in a CI-equivalent ubuntu 24.04 container (done: root install.sh, non-root build.sh, CONFORMANT 24/24, p99 1 ms) — see Verification
+        status: completed
   - id: engine
     title: Multicore engine (Starfall)
     goal: Starfall's preforked workers over a shared-memory world, kept as the engine, with the hooks the boss game needs and the cheap wins its notes list
@@ -54,11 +54,11 @@ stages:
         content: Pack 1,400-byte GSO segments back to back and udpSendBatch every 64 messages — done in Starfall — see Engine architecture
         status: completed
       - id: engine-pin
-        content: Pin each worker to one CPU with setCpuAffinity, measured against floating workers by interleaved ramps — see Tuning
-        status: pending
+        content: Pin each worker to one CPU with setCpuAffinity, measured against floating workers by interleaved ramps — see Tuning (done: PIN=1 beat PIN=0, maxLate 1.4 ms vs 4.0 ms)
+        status: completed
       - id: engine-recv-batch
         content: Read the sockets with udpRecvBatch in drain (no GRO is bound, so it drops straight in) — see Engine architecture
-        status: pending
+        status: completed
       - id: engine-boss-hooks
         content: Add the boss to the shared region — each worker publishes its damage total per tick parity and every worker steps the same boss state machine after the barrier (no leader needed: the boss stands on the deterministic hotspot) — see Boss loop
         status: completed
@@ -71,8 +71,8 @@ stages:
         content: Send bosses and adds as STATE records with reserved ids from 0xFFFF0000 — see Boss loop
         status: completed
       - id: game-flags
-        content: Encode class, ghost, HP quarter and action into the STATE flags byte — see Flags byte (ghost, HP quarter and action done; class waits on the class pick)
-        status: in_progress
+        content: Encode class, ghost, HP quarter and action into the STATE flags byte — see Flags byte (class, ghost, HP quarter and action all wired via 0xB0 CLASS)
+        status: completed
       - id: game-damage
         content: Map USE outcomes to damage, keep RESULT balance as Glory, size boss HP adaptively to land the kill near tick 1,000 of the period — see Boss loop
         status: completed
@@ -114,8 +114,8 @@ stages:
         content: Near the deadline, stand up a c6in.2xlarge server plus c6in.8xlarge load generator in one placement group, measure ENA allowance counters per step, tear down after — see Tuning
         status: pending
       - id: tune-jitter
-        content: Profile tick phases, remove allocations and page faults from steady state, tune send pacing — see Tuning
-        status: pending
+        content: Profile tick phases, remove allocations and page faults from steady state, tune send pacing — see Tuning (done locally: 2 ms deadline spin, 3x3 due-phase fast path, unchecked gather, startup prefault — late 684->44 us, barrier 1038->32 us, p99 -1 ms)
+        status: completed
       - id: tune-setup
         content: Add setup.sh with any sysctl that measured a win — see Tuning
         status: pending

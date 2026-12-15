@@ -11,7 +11,7 @@ bring him down or he escapes; the extensions are in [docs/PROTOCOL.md](docs/PROT
 browser client is Nish too: [client/main.ts](client/main.ts) is a `nish/gfx` game, built by
 `build.sh` to `web/wasm/` and run by `nish/page/gfx` on WebGPU. Sprites of one atlas made with
 `nish/raster` ([client/draw.ts](client/draw.ts)), input through a `GfxActionMap` (WASD or arrows
-to walk, F to run to the boss, Space or click to attack; a gamepad's left stick, south and north
+to walk, F to run to the boss, Space or click to attack, Enter to chat locally; a gamepad's left stick, south and north
 buttons; a floating `GfxStick` with HIT and RUN buttons on touch), sounds from `nish/synth` played
 through `nish/gfx/audio`, and the WebSocket through `nish/host/socket`, which `nish/page/gfx`
 pumps. The earlier
@@ -30,6 +30,14 @@ sudo ./install.sh                 # clang-18, Node 22, nish@0.67.0 into /opt/nis
 HOTSPOT_SEED=42 PORT=7000 ./run.sh
 # from the repo root, in another shell:
 ./target/release/tide-bot --port 7000 --seed 42 --mode check
+```
+
+To play in the browser, start the WebSocket bridge from the repo root (and optionally a crowd of background bots):
+
+```bash
+TIDE_SERVER=127.0.0.1:7000 ./target/release/tide-bridge \
+  --listen 127.0.0.1:8090 --web submissions/ping-of-doom-amritk/web --data data
+# open http://127.0.0.1:8090/ (WebGPU) or http://127.0.0.1:8090/classic.html (fallback)
 ```
 
 `run.sh` honours `WORKERS` (default: the CPU count, at most 16) and `CAP` (players per worker,
@@ -110,6 +118,7 @@ other 24, over loopback, so there is no NIC limit. `--step-secs 60`, the officia
 | **Nish 0.64 + `udpSendBatch` every 64 messages (current)** | 22k (p99 14), 23k (p99 18), 24k (p99 27) PASS. 25k and 24.5k FAIL. **24,000**, 71 KB/player/s |
 | Renamed to Ping of Doom, same engine (2026-12-11, `spike/ramp.sh nish`, kernel *not* tuned) | 22k (p99 12), 23k (p99 21) PASS. 24k (p99 121) and 23.5k FAIL. **23,000**, 80 KB/player/s; server peak 5.5 of 8 cores |
 | Nish 0.67 against 0.64, same source (2026-12-15, `SERVER_BIN=... spike/ramp.sh nish` from 22k, quiet machine) | 0.67: 22k (p99 6), 23k (p99 15), 24k (p99 24) PASS, 24.5k FAIL. 0.64: 22k (p99 7), 23k (p99 15), 24k (p99 23) PASS, 24.5k FAIL. Both **24,000**, 84 and 86 KB/player/s |
+| **Nish 0.67 + deadline spin, 3×3 due-phase fast path, unchecked gather, prefault** (2026-12-15, half-rig A/B: 8 server + 8 bot CPUs, 18k→20k dense crowd) | vs previous build: 18k p99 6→**5 ms**, 20k (45% hotspot) p99 14→**13 ms**; `late` 684→**44 µs**, `maxLate` 1,084→**84 µs**, `barrier` 1,038→**32 µs**, `views` 19.4→**18.6 ms**; `PIN=1` beat `PIN=0` (`maxLate` 1.4 vs 4.0 ms) |
 
 The bot seed is random and the crowd density changes from run to run, so ±1k between single
 ramps is noise. Compare builds with back-to-back ramps.

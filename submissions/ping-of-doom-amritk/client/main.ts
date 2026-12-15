@@ -38,6 +38,7 @@ const X_HIT: i32 = 0xa3
 const X_BOSS_END: i32 = 0xa4
 const X_RUMBLE: i32 = 0xa5
 const X_ME: i32 = 0xa6
+const X_CHAT: i32 = 0xa8
 
 const BOSS_BASE: u32 = 0xffff0000
 const HP_MAX: i32 = 100
@@ -61,8 +62,10 @@ const SND_WIN: i32 = 4
 
 // Module storage the page reads and writes (web/index.html):
 // PLAYER_NAME: the join card's name, 32 bytes packed 4 to a word.
-// CLIENT_UI: [0 wantJoin, 1 nameLen, 2 class, 3 joined, 4 touch device seen, 5 seed, 6 screen height in CSS pixels, 7 connection lost]
+// CHAT_TX: outgoing chat text, 128 bytes packed 4 to a word.
+// CLIENT_UI: [0 wantJoin, 1 nameLen, 2 class, 3 joined, 4 touch device seen, 5 seed, 6 screen height in CSS pixels, 7 connection lost, 8 chatLen, 9 chatOpen]
 export const PLAYER_NAME: Int32Array = new Int32Array(8)
+export const CHAT_TX: Int32Array = new Int32Array(32)
 export const CLIENT_UI: Int32Array = new Int32Array(16)
 
 // Each SND_* sound's id from gfxAddSound, GFX_NO_SOUND until start adds it.
@@ -134,6 +137,7 @@ const setNameByte = (o: i32, v: i32): void => {
   const sh: i32 = (o & 3) * 8
   PLAYER_NAME[o / 4] = (PLAYER_NAME[o / 4] & ~(0xff << sh)) | ((v & 0xff) << sh)
 }
+const chatByte = (o: i32): i32 => (CHAT_TX[o / 4] >> ((o & 3) * 8)) & 0xff
 const getU16 = (b: u8[], o: i32): i32 => getB(b, o) | (getB(b, o + 1) << 8)
 const getU32 = (b: u8[], o: i32): u32 =>
   toU32(getB(b, o)) |
@@ -277,6 +281,15 @@ class GameState {
   mvpName1: string = ""
   mvpName2: string = ""
 
+  chat0: string = ""
+  chat1: string = ""
+  chat2: string = ""
+  chat3: string = ""
+  chatUntil0: f64 = 0.0
+  chatUntil1: f64 = 0.0
+  chatUntil2: f64 = 0.0
+  chatUntil3: f64 = 0.0
+
   entN: i32 = 0
 
   constructor(seed: i32) {
@@ -363,6 +376,35 @@ class GameState {
     setB(txBuf, 2, C_CLASS)
     setB(txBuf, 3, cls & 3)
     socketSend(txBuf, 0, 4)
+  }
+
+  sendChat(n: i32): void {
+    let m: i32 = n
+    if (m < 1) {
+      return
+    }
+    if (m > 120) {
+      m = 120
+    }
+    const flen: i32 = 1 + 1 + m
+    putU16(txBuf, 0, flen)
+    setB(txBuf, 2, X_CHAT)
+    setB(txBuf, 3, m)
+    for (let i: i32 = 0; i < m; i++) {
+      setB(txBuf, 4 + i, chatByte(i))
+    }
+    socketSend(txBuf, 0, 2 + flen)
+  }
+
+  pushChat(line: string): void {
+    this.chat3 = this.chat2
+    this.chatUntil3 = this.chatUntil2
+    this.chat2 = this.chat1
+    this.chatUntil2 = this.chatUntil1
+    this.chat1 = this.chat0
+    this.chatUntil1 = this.chatUntil0
+    this.chat0 = line
+    this.chatUntil0 = this.nowTime + 10000.0
   }
 
   sendMove(dx: f64, dy: f64): void {
@@ -703,6 +745,21 @@ class GameState {
           this.showBanner("YOU FELL", "GHOSTS DEAL NO DAMAGE — REVIVE IN 15S", "", 3200.0)
         }
       }
+    } else if (op === X_CHAT) {
+      if (p + 6 > end) {
+        return
+      }
+      const nlen: i32 = getB(rxBuf, p + 4)
+      if (p + 5 + nlen + 1 > end) {
+        return
+      }
+      const tlen: i32 = getB(rxBuf, p + 5 + nlen)
+      if (p + 6 + nlen + tlen > end) {
+        return
+      }
+      const who: string = decodeAscii(rxBuf, p + 5, nlen)
+      const txt: string = decodeAscii(rxBuf, p + 6 + nlen, tlen)
+      this.pushChat(`${who}: ${txt}`)
     }
   }
 
@@ -716,6 +773,11 @@ class GameState {
     if (socketState() === SOCKET_OPEN && !this.sentHello) {
       this.sentHello = true
       this.sendHello()
+    }
+    if (this.joined && CLIENT_UI[8] > 0) {
+      const n: i32 = CLIENT_UI[8]
+      CLIENT_UI[8] = 0
+      this.sendChat(n)
     }
     if (this.sentHello && socketState() === SOCKET_CLOSED) {
       CLIENT_UI[7] = 1
@@ -782,7 +844,7 @@ class GameState {
         }
       }
     }
-    if (!this.joined) {
+    if (!this.joined || CLIENT_UI[9] !== 0) {
       return
     }
     // GfxActionMap samples whether a key is held once a step, so a press and
@@ -1128,7 +1190,25 @@ class GameState {
     this.dr.rectI(hx, hy, hx + hw * this.myHp / HP_MAX, hy + 10, this.myHp <= 35 ? 0xe0452b : 0x2bc46e, RASTER_SOLID)
 
     this.dr.textI(14, this.vh - 34, 1, `GLORY ${this.myGlory}  DMG ${this.myFightDmg}  KILLS ${this.myKills}`, 0xffcf5a)
-    this.dr.textI(14, this.vh - 20, 1, `NEAR ${this.entN}  ${this.autoRun ? "[AUTORUN]" : CLIENT_UI[4] !== 0 ? "STICK / RUN / HIT" : "WASD / F / SPACE"}`, 0x9a93b5)
+    this.dr.textI(14, this.vh - 20, 1, `NEAR ${this.entN}  ${this.autoRun ? "[AUTORUN]" : CLIENT_UI[4] !== 0 ? "STICK / RUN / HIT" : "WASD / F / SPACE / ENTER"}`, 0x9a93b5)
+
+    // Local chat lines (above the HP bar, newest at bottom)
+    let cy: i32 = hy - 26
+    if (this.nowTime < this.chatUntil0 && this.chat0.length > 0) {
+      this.dr.textI(14, cy, 1, this.chat0, 0xe8e4f4)
+      cy = cy - 12
+    }
+    if (this.nowTime < this.chatUntil1 && this.chat1.length > 0) {
+      this.dr.textI(14, cy, 1, this.chat1, 0xc8c0dc)
+      cy = cy - 12
+    }
+    if (this.nowTime < this.chatUntil2 && this.chat2.length > 0) {
+      this.dr.textI(14, cy, 1, this.chat2, 0xa8a0bc)
+      cy = cy - 12
+    }
+    if (this.nowTime < this.chatUntil3 && this.chat3.length > 0) {
+      this.dr.textI(14, cy, 1, this.chat3, 0x8a829e)
+    }
 
     const ms: i32 = 112
     const mx: i32 = this.vw - ms - 12

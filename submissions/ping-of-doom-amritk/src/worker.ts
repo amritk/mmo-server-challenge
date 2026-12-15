@@ -22,7 +22,7 @@ import { copyBytes } from "nish/bytes"
 import { uncheckedGet, uncheckedSet } from "nish:unsafe"
 import { ACQUIRE, RELEASE, SEQ_CST, SharedRegion } from "nish/sync/shm"
 import { GOLDEN, HOT_EVERY, HOT_RADIUS, HotspotPath, mix64, moveLength, SplitMix, stepAxis, TICK_NS, USE_COOLDOWN, useOutcome, useReward } from "./core"
-import { HDR_ARRIVED, HDR_DMG, HDR_HW, HDR_MVP, HDR_T0, Layout, MVP_N, NAME_MAX, NAME_REC, POS_REC } from "./shared"
+import { CHAT_MAX, CHAT_REC, HDR_ARRIVED, HDR_CHAT_MASK, HDR_DMG, HDR_HW, HDR_MVP, HDR_T0, Layout, MVP_N, NAME_MAX, NAME_REC, POS_REC } from "./shared"
 import { Boss, BOSS_REACH, ENRAGE_AT, EV_ESCAPE, EV_KILL, EV_RESOLVE, EV_RING, EV_RUMBLE, EV_SPAWN, RING_MAX, useDamage } from "./boss"
 import { bossKind, bossName } from "./bosses"
 
@@ -77,8 +77,10 @@ const X_BOSS_END: i32 = 0xa4
 const X_RUMBLE: i32 = 0xa5
 const X_RING: i32 = 0xa2
 const X_ME: i32 = 0xa6
+const X_CHAT: i32 = 0xa8
 // Ping of Doom extensions, client to server
 const C_CLASS: i32 = 0xb0
+const CHAT_COOLDOWN: i32 = 40
 /** The unreliable BOSS frame goes out every this many ticks (4 Hz). */
 const BOSS_EVERY: i32 = 5
 /** How long a USE's attack pose shows in the flags byte. */
@@ -300,6 +302,15 @@ export class Worker {
   mvpDmg: u32[]
   mvpN: i32 = 0
 
+  // local chat (0xA8, zero cost when nobody chats)
+  lastChat: i32[]
+  chatPending: i32 = 0
+  chatOut: u8[]
+  chatCount: i32 = 0
+  chatIn: u8[]
+  chatX: f32[]
+  chatY: f32[]
+
   constructor(cfg: Config, lay: Layout, region: SharedRegion) {
     this.cfg = cfg
     this.lay = lay
@@ -394,6 +405,11 @@ export class Worker {
     }
     this.mvpId = new Array<u32>(MVP_N)
     this.mvpDmg = new Array<u32>(MVP_N)
+    this.lastChat = new Array<i32>(cap)
+    this.chatOut = new Array<u8>(CHAT_REC)
+    this.chatIn = new Array<u8>(16 * CHAT_REC)
+    this.chatX = new Array<f32>(16)
+    this.chatY = new Array<f32>(16)
 
     this.wpo = toI32(gs / 64)
     this.vis = new Array<u64>(cap * this.wpo)
@@ -604,6 +620,7 @@ export class Worker {
     this.hurtBy[l] = 0
     this.flags[l] = toU8((3 << 3) | (g & 3))
     this.lastUse[l] = -1000
+    this.lastChat[l] = -1000
     this.balance[l] = 0
     this.fightDmg[l] = 0
     this.bossSeen[l] = 0
@@ -704,6 +721,8 @@ export class Worker {
         if (op === C_CLASS && this.state[l] === ST_JOINED && plen === 1) {
           const cls: i32 = toI32(this.rbuf[a]) & 3
           this.flags[l] = toU8((toI32(this.flags[l]) & 0xfc) | cls)
+        } else if (op === X_CHAT && this.state[l] === ST_JOINED) {
+          this.onChat(l, a, plen)
         }
         continue
       }
@@ -818,6 +837,78 @@ export class Worker {
     this.hotspotTo(l)
     if (this.boss.period >= 0) {
       this.bossSpawnTo(l)
+    }
+  }
+
+  onChat(l: i32, a: i32, plen: i32): void {
+    if (plen < 2) {
+      this.reject(l, X_CHAT, 2)
+      return
+    }
+    const rawLen: i32 = toI32(this.rbuf[a])
+    if (rawLen + 1 !== plen || rawLen > CHAT_MAX) {
+      this.reject(l, X_CHAT, 2)
+      return
+    }
+    let s0: i32 = 0
+    let s1: i32 = rawLen
+    while (s0 < s1 && toI32(this.rbuf[a + 1 + s0]) === 32) {
+      s0 = s0 + 1
+    }
+    while (s1 > s0 && toI32(this.rbuf[a + 1 + s1 - 1]) === 32) {
+      s1 = s1 - 1
+    }
+    const tlen: i32 = s1 - s0
+    if (tlen <= 0) {
+      this.reject(l, X_CHAT, 2)
+      return
+    }
+    for (let i: i32 = 0; i < tlen; i++) {
+      const c: i32 = toI32(this.rbuf[a + 1 + s0 + i])
+      if (c < 32 || c === 127) {
+        this.reject(l, X_CHAT, 2)
+        return
+      }
+    }
+    if (this.tick - this.lastChat[l] < CHAT_COOLDOWN || this.chatPending !== 0) {
+      this.reject(l, X_CHAT, 15)
+      return
+    }
+    this.lastChat[l] = this.tick
+    const co: u8[] = this.chatOut
+    put32(co, 0, this.sess[l])
+    putF32(co, 4, this.px[l])
+    putF32(co, 8, this.py[l])
+    const nlen: i32 = toI32(this.nameLen[l])
+    co[12] = toU8(nlen)
+    co[13] = toU8(tlen)
+    const nb: i32 = l * NAME_MAX
+    for (let i: i32 = 0; i < nlen; i++) {
+      co[14 + i] = this.nameBytes[nb + i]
+    }
+    for (let i: i32 = 0; i < tlen; i++) {
+      co[30 + i] = this.rbuf[a + 1 + s0 + i]
+    }
+    this.chatPending = 1
+  }
+
+  /** CHAT: u32 fromId, u8 nameLen, name, u8 textLen, text. */
+  chatTo(l: i32, ci: i32): void {
+    const o: i32 = ci * CHAT_REC
+    const nlen: i32 = toI32(this.chatIn[o + 12])
+    const tlen: i32 = toI32(this.chatIn[o + 13])
+    const f: i32 = this.frameAt(l, X_CHAT, 4 + 1 + nlen + 1 + tlen)
+    if (f < 0) {
+      return
+    }
+    put32(this.chBuf, f, get32(this.chatIn, o))
+    this.chBuf[f + 4] = toU8(nlen)
+    for (let i: i32 = 0; i < nlen; i++) {
+      this.chBuf[f + 5 + i] = this.chatIn[o + 14 + i]
+    }
+    this.chBuf[f + 5 + nlen] = toU8(tlen)
+    for (let i: i32 = 0; i < tlen; i++) {
+      this.chBuf[f + 6 + nlen + i] = this.chatIn[o + 30 + i]
     }
   }
 
@@ -1145,6 +1236,11 @@ export class Worker {
       }
       this.region.storeI64(HDR_MVP + 8 * (3 * (16 * par + this.me) + i), v, RELEASE)
     }
+    if (this.chatPending !== 0) {
+      this.region.write(this.lay.chat(par, this.me), this.chatOut, 0, CHAT_REC)
+      this.region.addI32(HDR_CHAT_MASK + 4 * par, 1 << this.me, RELEASE)
+      this.chatPending = 0
+    }
   }
 
   barrier(): void {
@@ -1172,7 +1268,7 @@ export class Worker {
     const cap: i32 = this.cap
     const st: i32[] = this.bstart
     for (let b: i32 = 0; b <= BUCKETS; b++) {
-      st[b] = 0
+      uncheckedSet(st, b, 0)
     }
     for (let j: i32 = 0; j < this.lay.workers; j++) {
       const hw: i32 = this.region.loadI32(HDR_HW + 8 * j, ACQUIRE)
@@ -1202,7 +1298,7 @@ export class Worker {
         this.wy[g] = y
         this.wfl[g] = this.posIn[o + 12]
         const b: i32 = ((g & 3) * GRID + cellOf(y)) * GRID + cellOf(x)
-        st[b + 1] = st[b + 1] + 1
+        uncheckedSet(st, b + 1, uncheckedGet(st, b + 1) + 1)
         if (this.nameCacheId[g] !== id) {
           this.region.read(this.lay.name(g), this.nameCache, g * NAME_REC, NAME_REC)
           this.nameCacheId[g] = id
@@ -1212,9 +1308,9 @@ export class Worker {
     // inclusive prefix sums: st[b + 1] is the end of bucket b, then a
     // scatter from the back leaves st[b] at bucket b's start
     for (let b: i32 = 0; b < BUCKETS; b++) {
-      st[b + 1] = st[b + 1] + st[b]
+      uncheckedSet(st, b + 1, uncheckedGet(st, b + 1) + uncheckedGet(st, b))
     }
-    const total: i32 = st[BUCKETS]
+    const total: i32 = uncheckedGet(st, BUCKETS)
     const pin: u8[] = this.posIn
     const grec: u8[] = this.grec
     const gxa: f32[] = this.gx
@@ -1240,10 +1336,27 @@ export class Worker {
     }
     // now st[b + 1] is bucket b's start; shift down so st[b] is
     for (let b: i32 = 0; b < BUCKETS; b++) {
-      st[b] = st[b + 1]
+      uncheckedSet(st, b, uncheckedGet(st, b + 1))
     }
-    st[BUCKETS] = total
+    uncheckedSet(st, BUCKETS, total)
     this.gatherBoss(par)
+    if (this.me === 0) {
+      this.region.storeI32(HDR_CHAT_MASK + 4 * (par ^ 1), 0, RELEASE)
+    }
+    const cmask: i32 = this.region.loadI32(HDR_CHAT_MASK + 4 * par, ACQUIRE)
+    let cn: i32 = 0
+    if (cmask !== 0) {
+      for (let j: i32 = 0; j < this.lay.workers; j++) {
+        if ((cmask & (1 << j)) !== 0) {
+          const co: i32 = cn * CHAT_REC
+          this.region.read(this.lay.chat(par, j), this.chatIn, co, CHAT_REC)
+          this.chatX[cn] = getF32(this.chatIn, co + 4)
+          this.chatY[cn] = getF32(this.chatIn, co + 8)
+          cn = cn + 1
+        }
+      }
+    }
+    this.chatCount = cn
   }
 
   /** Everyone's damage this tick, the boss's step, and his STATE record. */
@@ -1411,6 +1524,17 @@ export class Worker {
       if (this.hpDirty[l] !== 0) {
         this.meTo(l)
       }
+      if (this.chatCount > 0) {
+        const px: f32 = this.px[l]
+        const py: f32 = this.py[l]
+        for (let ci: i32 = 0; ci < this.chatCount; ci++) {
+          const ex: f32 = px - this.chatX[ci]
+          const ey: f32 = py - this.chatY[ci]
+          if (ex * ex + ey * ey <= toF32(22500)) {
+            this.chatTo(l, ci)
+          }
+        }
+      }
       this.view(l)
       if (this.overflow[l] !== 0 || !this.seal(l)) {
         this.close(l)
@@ -1466,46 +1590,71 @@ export class Worker {
     const stamp: i32[] = this.stamp
     const emit: i32[] = this.emit
     let en: i32 = 0
-    // near: every phase, within 50
-    {
-      const r0: i32 = cellOf(y - 50)
-      const r1: i32 = cellOf(y + 50)
-      const c0: i32 = cellOf(x - 50)
-      const c1: i32 = cellOf(x + 50)
-      for (let ph: i32 = 0; ph < 4; ph++) {
-        for (let r: i32 = r0; r <= r1; r++) {
-          const kb: i32 = (ph * GRID + r) * GRID
-          const a: i32 = uncheckedGet(st, kb + c0)
-          const b: i32 = uncheckedGet(st, kb + c1 + 1)
-          for (let k: i32 = a; k < b; k++) {
-            const ex: f32 = uncheckedGet(gxa, k) - x
-            const ey: f32 = uncheckedGet(gya, k) - y
-            if (ex * ex + ey * ey > NEAR2) {
-              continue
-            }
-            const g: i32 = uncheckedGet(gsl, k)
-            if (g === self) {
-              continue
-            }
-            const wi: i32 = base + (g >> 6)
-            const bit: u64 = toU64(1) << toU64(g & 63)
-            const word: u64 = uncheckedGet(vis, wi)
-            if ((word & bit) === toU64(0)) {
-              uncheckedSet(vis, wi, word | bit)
-              const si: i32 = sbase + (g >> 12)
-              uncheckedSet(vsum, si, uncheckedGet(vsum, si) | (toU64(1) << toU64((g >> 6) & 63)))
-              this.infoTo(l, g)
-            }
-            if (ph === due) {
-              uncheckedSet(stamp, g, tok)
-            }
-            uncheckedSet(emit, en, k)
-            en = en + 1
+    const cr: i32 = cellOf(y)
+    const cc: i32 = cellOf(x)
+    const nr0: i32 = cr > 0 ? cr - 1 : 0
+    const nr1: i32 = cr < GRID - 1 ? cr + 1 : GRID - 1
+    const nc0: i32 = cc > 0 ? cc - 1 : 0
+    const nc1: i32 = cc < GRID - 1 ? cc + 1 : GRID - 1
+    // near (non-due phases): 3x3 cells within 50
+    for (let ph: i32 = 0; ph < 4; ph++) {
+      if (ph === due) {
+        continue
+      }
+      for (let r: i32 = nr0; r <= nr1; r++) {
+        const kb: i32 = (ph * GRID + r) * GRID
+        const a: i32 = uncheckedGet(st, kb + nc0)
+        const b: i32 = uncheckedGet(st, kb + nc1 + 1)
+        for (let k: i32 = a; k < b; k++) {
+          const ex: f32 = uncheckedGet(gxa, k) - x
+          const ey: f32 = uncheckedGet(gya, k) - y
+          if (ex * ex + ey * ey > NEAR2) {
+            continue
           }
+          const g: i32 = uncheckedGet(gsl, k)
+          if (g === self) {
+            continue
+          }
+          const wi: i32 = base + (g >> 6)
+          const bit: u64 = toU64(1) << toU64(g & 63)
+          const word: u64 = uncheckedGet(vis, wi)
+          if ((word & bit) === toU64(0)) {
+            uncheckedSet(vis, wi, word | bit)
+            const si: i32 = sbase + (g >> 12)
+            uncheckedSet(vsum, si, uncheckedGet(vsum, si) | (toU64(1) << toU64((g >> 6) & 63)))
+            this.infoTo(l, g)
+          }
+          uncheckedSet(emit, en, k)
+          en = en + 1
         }
       }
     }
-    // far: the due phase, past 50, within 150 (155 for one in view)
+    // interior 3x3 of the due phase: every point in these cells is < 100*sqrt(2) = 141.4 < 150,
+    // so every player here is guaranteed in view with no distance check needed
+    for (let r: i32 = nr0; r <= nr1; r++) {
+      const kb: i32 = (due * GRID + r) * GRID
+      const a: i32 = uncheckedGet(st, kb + nc0)
+      const b: i32 = uncheckedGet(st, kb + nc1 + 1)
+      for (let k: i32 = a; k < b; k++) {
+        const g: i32 = uncheckedGet(gsl, k)
+        if (g === self) {
+          continue
+        }
+        const wi: i32 = base + (g >> 6)
+        const bit: u64 = toU64(1) << toU64(g & 63)
+        const word: u64 = uncheckedGet(vis, wi)
+        if ((word & bit) === toU64(0)) {
+          uncheckedSet(vis, wi, word | bit)
+          const si: i32 = sbase + (g >> 12)
+          uncheckedSet(vsum, si, uncheckedGet(vsum, si) | (toU64(1) << toU64((g >> 6) & 63)))
+          this.infoTo(l, g)
+        }
+        uncheckedSet(stamp, g, tok)
+        uncheckedSet(emit, en, k)
+        en = en + 1
+      }
+    }
+    // far ring of the due phase (outside the 3x3 interior, so strictly > 50): within 150 (155 for one in view)
     {
       const r0: i32 = cellOf(y - 155)
       const r1: i32 = cellOf(y + 155)
@@ -1513,31 +1662,48 @@ export class Worker {
       const c1: i32 = cellOf(x + 155)
       for (let r: i32 = r0; r <= r1; r++) {
         const kb: i32 = (due * GRID + r) * GRID
-        const a: i32 = uncheckedGet(st, kb + c0)
-        const b: i32 = uncheckedGet(st, kb + c1 + 1)
-        for (let k: i32 = a; k < b; k++) {
-          const ex: f32 = uncheckedGet(gxa, k) - x
-          const ey: f32 = uncheckedGet(gya, k) - y
-          const d2: f32 = ex * ex + ey * ey
-          if (d2 <= NEAR2 || d2 > KEEP2) {
+        const inMid: boolean = r >= nr0 && r <= nr1
+        for (let pass: i32 = 0; pass < 2; pass++) {
+          let sc0: i32 = c0
+          let sc1: i32 = c1
+          if (inMid) {
+            if (pass === 0) {
+              sc1 = nc0 - 1
+            } else {
+              sc0 = nc1 + 1
+            }
+          } else if (pass === 1) {
+            break
+          }
+          if (sc0 > sc1) {
             continue
           }
-          const g: i32 = uncheckedGet(gsl, k)
-          const wi: i32 = base + (g >> 6)
-          const bit: u64 = toU64(1) << toU64(g & 63)
-          const word: u64 = uncheckedGet(vis, wi)
-          if ((word & bit) === toU64(0)) {
-            if (d2 > AOI2) {
+          const a: i32 = uncheckedGet(st, kb + sc0)
+          const b: i32 = uncheckedGet(st, kb + sc1 + 1)
+          for (let k: i32 = a; k < b; k++) {
+            const ex: f32 = uncheckedGet(gxa, k) - x
+            const ey: f32 = uncheckedGet(gya, k) - y
+            const d2: f32 = ex * ex + ey * ey
+            if (d2 > KEEP2) {
               continue
             }
-            uncheckedSet(vis, wi, word | bit)
-            const si: i32 = sbase + (g >> 12)
-            uncheckedSet(vsum, si, uncheckedGet(vsum, si) | (toU64(1) << toU64((g >> 6) & 63)))
-            this.infoTo(l, g)
+            const g: i32 = uncheckedGet(gsl, k)
+            const wi: i32 = base + (g >> 6)
+            const bit: u64 = toU64(1) << toU64(g & 63)
+            const word: u64 = uncheckedGet(vis, wi)
+            if ((word & bit) === toU64(0)) {
+              if (d2 > AOI2) {
+                continue
+              }
+              uncheckedSet(vis, wi, word | bit)
+              const si: i32 = sbase + (g >> 12)
+              uncheckedSet(vsum, si, uncheckedGet(vsum, si) | (toU64(1) << toU64((g >> 6) & 63)))
+              this.infoTo(l, g)
+            }
+            uncheckedSet(stamp, g, tok)
+            uncheckedSet(emit, en, k)
+            en = en + 1
           }
-          uncheckedSet(stamp, g, tok)
-          uncheckedSet(emit, en, k)
-          en = en + 1
         }
       }
     }
@@ -1808,20 +1974,49 @@ export class Worker {
 
   // ------------------------------------------------------------ the loop
 
+  /** Touch large buffers once at startup to avoid minor page faults in the tick loop. */
+  prefault(): void {
+    for (let i: i32 = 0; i < toI32(this.out.length); i = i + 4096) {
+      this.out[i] = 0
+    }
+    for (let i: i32 = 0; i < toI32(this.chBuf.length); i = i + 4096) {
+      this.chBuf[i] = 0
+    }
+    for (let i: i32 = 0; i < toI32(this.vis.length); i = i + 512) {
+      this.vis[i] = 0
+    }
+    for (let i: i32 = 0; i < toI32(this.posIn.length); i = i + 4096) {
+      this.posIn[i] = 0
+    }
+    for (let i: i32 = 0; i < toI32(this.grec.length); i = i + 4096) {
+      this.grec[i] = 0
+    }
+  }
+
   run(): void {
+    this.prefault()
     this.t0 = this.region.loadI64(HDR_T0, ACQUIRE)
     let lastLog: i32 = 0
     while (true) {
       const deadline: i64 = this.t0 + toI64(this.tick) * TICK_NS
       while (true) {
         const now: i64 = monotonicNanos()
-        if (now >= deadline) {
+        const rem: i64 = deadline - now
+        if (rem <= 0) {
           break
         }
-        const ms: i32 = toI32((deadline - now + 999999) / 1000000)
-        const n: i32 = pollWait(this.loop, this.ready, ms)
-        if (n > 0) {
-          this.drain()
+        if (rem > 2000000) {
+          const ms: i32 = toI32((rem - 1000000) / 1000000)
+          const n: i32 = pollWait(this.loop, this.ready, ms)
+          if (n > 0) {
+            this.drain()
+          }
+        } else {
+          // within 2 ms of the tick deadline: spin to avoid epoll_wait oversleep jitter
+          while (monotonicNanos() < deadline) {
+            // busy-wait for the final <= 2 ms
+          }
+          break
         }
       }
       this.drain()

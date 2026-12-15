@@ -34,14 +34,14 @@ Each 60 s hotspot period (`[1200k, 1200(k+1))`) has one boss, standing on the ho
 | `0xA4` | `BOSS_END` | reliable | `u32 id, u8 how (0 killed, 1 escaped), u32 tick, u8 n, n × (u32 id, u32 damage, u8 nameLen, name)` | everyone, on the kill or at period tick 1,199; the n ≤ 3 top fighters of the whole server |
 | `0xA5` | `RUMBLE` | reliable | `u8 nextKind, f32 x, f32 y, u32 landTick` | everyone at period tick 1,000: where the next boss lands |
 | `0xA6` | `ME` | reliable | `u8 hp, u16 ring (0 for a revive), u32 reviveTick (0 alive)` | to you, when your HP changes |
+| `0xA8` | `CHAT` | reliable | `u32 fromId, u8 nameLen, name, u8 textLen, text` | to players within 150 units of the speaker (including the speaker) |
 
 ## Client to server
 
 | Op | Name | Lane | Payload | When |
 |---|---|---|---|---|
+| `0xA8` | `CHAT` | reliable | `u8 len, text` (1–120 printable bytes, trimmed) | at most once per 40 ticks (2 s); rejected with `REJECT` if invalid or rate-limited |
 | `0xB0` | `CLASS` | reliable | `u8 class` (`0` Warrior, `1` Mage, `2` Ranger, `3` Cleric; masked `& 3`) | after `WELCOME`, whenever the player picks a class |
-
-Planned: `0xA8 CHAT`.
 
 ## Damage
 

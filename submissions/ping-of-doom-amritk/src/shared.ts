@@ -30,7 +30,13 @@ export const HDR_DMG: i32 = 512
  */
 export const HDR_MVP: i32 = 1024
 export const MVP_N: i32 = 3
-export const HDR_BYTES: i32 = 4096
+/** Bitmask of workers that published a local chat message on parity `par`: i32 at HDR_CHAT_MASK + 4 * par. */
+export const HDR_CHAT_MASK: i32 = 2048
+/** Local chat records: 2 parities x 16 workers x CHAT_REC (u32 fromId, f32 x, f32 y, u8 nameLen, u8 textLen, 16 name, 120 text). */
+export const HDR_CHAT_AT: i32 = 4096
+export const CHAT_REC: i32 = 160
+export const CHAT_MAX: i32 = 120
+export const HDR_BYTES: i32 = 12288
 export const POS_REC: i32 = 16
 export const NAME_REC: i32 = 24
 export const NAME_MAX: i32 = 16
@@ -56,5 +62,8 @@ export class Layout {
   }
   name(g: i32): i32 {
     return this.namesAt + g * NAME_REC
+  }
+  chat(par: i32, worker: i32): i32 {
+    return HDR_CHAT_AT + (par * 16 + worker) * CHAT_REC
   }
 }

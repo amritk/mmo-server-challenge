@@ -38,6 +38,9 @@
   .k { display: inline-block; min-width: 22px; padding: 0 6px; border: 1px solid #5b4a6e; border-radius: 4px; background: #17121f; color: var(--ink); }
   #gone { position: fixed; inset: 0; display: none; place-items: center; background: rgba(0, 0, 0, .7); text-align: center; }
   #gone button { font: inherit; font-weight: 800; padding: 8px 18px; border-radius: 6px; border: 2px solid #000; background: var(--blood); color: #fff; cursor: pointer; }
+  #chat-form { position: fixed; left: 14px; bottom: 84px; display: none; z-index: 5; }
+  #chat-in { font: inherit; font-size: 14px; padding: 6px 10px; border-radius: 6px; border: 2px solid #5b4a6e; background: rgba(23, 18, 31, .92); color: var(--ink); width: min(320px, 70vw); outline: none; }
+  #chat-in:focus { border-color: var(--gold); }
 </style>
 </head>
 <body>
@@ -54,9 +57,10 @@
     </div>
     <input id="name" maxlength="16" placeholder="your name" autocomplete="off"><button id="play" disabled>Play</button>
     <div class="err" id="err"></div>
-    <div class="keys"><span class="k">W</span><span class="k">A</span><span class="k">S</span><span class="k">D</span> or arrows walk · <span class="k">F</span> run to the boss · <span class="k">Space</span> or click to attack · gamepads and touch work too<br>step out of the red rings before they hit</div>
+    <div class="keys"><span class="k">W</span><span class="k">A</span><span class="k">S</span><span class="k">D</span> or arrows walk · <span class="k">F</span> run to the boss · <span class="k">Space</span> or click to attack · <span class="k">Enter</span> chat · gamepads and touch work too<br>step out of the red rings before they hit</div>
   </form>
 </div>
+<form id="chat-form"><input id="chat-in" maxlength="120" placeholder="say something nearby..." autocomplete="off"></form>
 <div id="gone"><div><h2>Disconnected</h2><p>The server closed the connection.</p><button onclick="location.reload()">Reload</button></div></div>
 <script type="module">
   import { startGfx } from "./nish/page-gfx.mjs";
@@ -127,6 +131,41 @@
     u[0] = 1;
     $("join").style.display = "none";
     canvas.focus({ preventScroll: true });
+  };
+
+  // ---- local chat (Enter to open/send, Escape to close) ----
+  const chatForm = $("chat-form");
+  const chatIn = $("chat-in");
+  const closeChat = () => {
+    chatForm.style.display = "none";
+    chatIn.value = "";
+    if (mod) ui()[9] = 0;
+    canvas.focus({ preventScroll: true });
+  };
+  addEventListener("keydown", (e) => {
+    if (!mod || ui()[3] !== 1) return;
+    if (e.key === "Enter" && chatForm.style.display !== "block") {
+      e.preventDefault();
+      chatForm.style.display = "block";
+      ui()[9] = 1;
+      chatIn.focus();
+    } else if (e.key === "Escape" && chatForm.style.display === "block") {
+      e.preventDefault();
+      closeChat();
+    }
+  });
+  chatForm.onsubmit = (e) => {
+    e.preventDefault();
+    if (!mod) return closeChat();
+    const txt = chatIn.value.trim().replace(/[^\x20-\x7e]/g, "").slice(0, 120);
+    if (txt.length > 0) {
+      const st = mod.views().storage;
+      const bytes = new Uint8Array(st.CHAT_TX.buffer, st.CHAT_TX.byteOffset, st.CHAT_TX.byteLength);
+      bytes.fill(0);
+      for (let i = 0; i < txt.length; i++) bytes[i] = txt.charCodeAt(i);
+      ui()[8] = txt.length;
+    }
+    closeChat();
   };
 </script>
 </body>
