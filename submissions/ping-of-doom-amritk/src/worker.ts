@@ -49,7 +49,7 @@ const SEED_SALT: u64 = 0x5eed12349abcdef1
 const FNV_PRIME: u64 = 0x100000001b3
 /** Every fourth bit: shifted left by a phase p, the slots `s % 4 == p` of a 64-slot word. */
 const PHASE_MASK: u64 = 0x1111111111111111
-const REL_MAX: i32 = 1300
+const REL_MAX: i32 = 1370
 const REL_HDR: i32 = 6
 const CHUNK: i32 = REL_HDR + REL_MAX
 /** Segments one GSO send carries at most: 46 x 1400 stays under 64 KB. */
@@ -255,6 +255,7 @@ export class Worker {
   leaves: u32[]
   leavesN: i32 = 0
   out: u8[]
+  zeros: u8[]
   /** Where the next player's datagrams start in `out`. */
   ob: i32
   /** Per socket: queued messages, and each one's offset, length, address offset and segment size. */
@@ -419,6 +420,7 @@ export class Worker {
     this.emit = new Array<i32>(gs + 1)
     this.leaves = new Array<u32>(gs + 1)
     this.out = new Array<u8>(OUT_CAP)
+    this.zeros = new Array<u8>(SEG)
     this.ob = 0
     this.bN = new Array<i32>(16)
     this.bOff = new Array<i32>(16 * BATCH)
@@ -1566,7 +1568,7 @@ export class Worker {
   view(l: i32): void {
     const NEAR2: f32 = 2500
     const AOI2: f32 = 22500
-    const KEEP2: f32 = 24025
+    const KEEP2: f32 = 22801
     const self: i32 = this.me * this.cap + l
     const x: f32 = this.px[l]
     const y: f32 = this.py[l]
@@ -1654,12 +1656,12 @@ export class Worker {
         en = en + 1
       }
     }
-    // far ring of the due phase (outside the 3x3 interior, so strictly > 50): within 150 (155 for one in view)
+    // far ring of the due phase (outside the 3x3 interior, so strictly > 50): within 150 (151 for one in view)
     {
-      const r0: i32 = cellOf(y - 155)
-      const r1: i32 = cellOf(y + 155)
-      const c0: i32 = cellOf(x - 155)
-      const c1: i32 = cellOf(x + 155)
+      const r0: i32 = cellOf(y - 151)
+      const r1: i32 = cellOf(y + 151)
+      const c0: i32 = cellOf(x - 151)
+      const c1: i32 = cellOf(x + 151)
       for (let r: i32 = r0; r <= r1; r++) {
         const kb: i32 = (due * GRID + r) * GRID
         const inMid: boolean = r >= nr0 && r <= nr1
@@ -1848,9 +1850,17 @@ export class Worker {
       o = o + 9
       const grec: u8[] = this.grec
       const emit: i32[] = this.emit
-      for (let q: i32 = 0; q < n; q++) {
-        copyBytes(out, o, grec, uncheckedGet(emit, e + q) * 13, 13)
-        o = o + 13
+      let q: i32 = 0
+      while (q < n) {
+        const start: i32 = uncheckedGet(emit, e + q)
+        let run: i32 = 1
+        while (q + run < n && uncheckedGet(emit, e + q + run) === start + run) {
+          run = run + 1
+        }
+        const bytes: i32 = run * 13
+        copyBytes(out, o, grec, start * 13, bytes)
+        o = o + bytes
+        q = q + run
       }
       e = e + n
     }
@@ -1917,8 +1927,9 @@ export class Worker {
   }
 
   pad(from: i32, to: i32): void {
-    for (let i: i32 = from; i < to; i++) {
-      this.out[i] = 0
+    const n: i32 = to - from
+    if (n > 0) {
+      copyBytes(this.out, from, this.zeros, 0, n)
     }
   }
 

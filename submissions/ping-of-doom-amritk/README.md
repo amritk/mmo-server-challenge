@@ -119,6 +119,7 @@ other 24, over loopback, so there is no NIC limit. `--step-secs 60`, the officia
 | Renamed to Ping of Doom, same engine (2026-12-11, `spike/ramp.sh nish`, kernel *not* tuned) | 22k (p99 12), 23k (p99 21) PASS. 24k (p99 121) and 23.5k FAIL. **23,000**, 80 KB/player/s; server peak 5.5 of 8 cores |
 | Nish 0.67 against 0.64, same source (2026-12-15, `SERVER_BIN=... spike/ramp.sh nish` from 22k, quiet machine) | 0.67: 22k (p99 6), 23k (p99 15), 24k (p99 24) PASS, 24.5k FAIL. 0.64: 22k (p99 7), 23k (p99 15), 24k (p99 23) PASS, 24.5k FAIL. Both **24,000**, 84 and 86 KB/player/s |
 | **Nish 0.67 + deadline spin, 3×3 due-phase fast path, unchecked gather, prefault** (2026-12-15, half-rig A/B: 8 server + 8 bot CPUs, 18k→20k dense crowd) | vs previous build: 18k p99 6→**5 ms**, 20k (45% hotspot) p99 14→**13 ms**; `late` 684→**44 µs**, `maxLate` 1,084→**84 µs**, `barrier` 1,038→**32 µs**, `views` 19.4→**18.6 ms**; `PIN=1` beat `PIN=0` (`maxLate` 1.4 vs 4.0 ms) |
+| **+ slab-copy `send()`, fast `pad()`, `KEEP=151`, `REL_MAX=1370`** (2026-12-15, half-rig: 8 server + 8 bot CPUs, 22k→24k) | 22k (p99 **5 ms**), 23k (p99 **18 ms**, **79.3 KB/player/s**, down ~8% from 86 KB/p/s) PASS; at 24k steady state `views` dropped 28–31→**25.5 ms** (`late` 50 µs, `barrier` 20 µs), peaking at 51.8 ms during the 29.6 MB/tick (~38 Gbps) crowd spike |
 
 The bot seed is random and the crowd density changes from run to run, so ±1k between single
 ramps is noise. Compare builds with back-to-back ramps.
