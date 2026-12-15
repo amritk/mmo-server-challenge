@@ -1,8 +1,8 @@
 <!DOCTYPE html>
 <!-- Ping of Doom: the Nish client (client/main.ts, a nish/gfx game built by
      build.sh into wasm/, run by nish/page/gfx on WebGPU). It draws the world,
-     the HUD and the touch controls itself; this page adds the join card, the
-     WebSocket (page-socket.mjs) and the sounds the module queues. The
+     the HUD and the touch controls itself, and plays its sounds; nish/page/gfx
+     pumps its WebSocket (nish/host/socket). This page adds the join card. The
      plain-JS client is classic.html. -->
 <html lang="en">
 <head>
@@ -60,69 +60,31 @@
 <div id="gone"><div><h2>Disconnected</h2><p>The server closed the connection.</p><button onclick="location.reload()">Reload</button></div></div>
 <script type="module">
   import { startGfx } from "./nish/page-gfx.mjs";
-  import { ringOver } from "./nish/page.mjs";
   import * as wasmLoader from "./wasm/game.mjs";
-  import { attachSocket } from "./page-socket.mjs";
 
   const $ = (id) => document.getElementById(id);
   const canvas = $("game");
   let mod = null;
 
-  // CLIENT_UI words (client/main.ts): 0 wantJoin, 1 nameLen, 2 class, 3 joined, 4 touch seen, 5 seed.
+  // CLIENT_UI words (client/main.ts): 0 wantJoin, 1 nameLen, 2 class, 3 joined,
+  // 4 touch seen, 5 seed, 6 CSS height, 7 connection lost.
   const ui = () => mod.views().storage.CLIENT_UI;
 
-  // ---- sounds: made by the module once in start (SND_PCM, SND_INFO), queued by id on SND_Q ----
-  let audio = null;
-  const buffers = [];
-  const unlock = () => {
-    if (audio !== null || mod === null) return;
-    audio = new AudioContext();
-    const st = mod.views().storage;
-    const [n, rate] = [st.SND_INFO[0], st.SND_INFO[1]];
-    for (let i = 0; i < n; i++) {
-      const at = st.SND_INFO[2 + 2 * i], len = st.SND_INFO[3 + 2 * i];
-      const b = audio.createBuffer(1, len, rate);
-      b.copyToChannel(st.SND_PCM.slice(at, at + len), 0);
-      buffers.push(b);
-    }
-  };
-  addEventListener("pointerdown", unlock, { capture: true });
-  addEventListener("keydown", unlock, { capture: true });
-  let sounds = null;
-  const playQueued = () => {
-    while (sounds.size() > 0) {
-      const b = buffers[sounds.shift()];
-      if (audio === null || !b) continue;
-      const src = audio.createBufferSource();
-      src.buffer = b;
-      src.connect(audio.destination);
-      src.start();
-    }
-  };
-
-  // The socket is pumped around each step: what arrived goes into SOCKET_IN
-  // before step reads it, and what step queued in SOCKET_OUT is sent after.
+  // The module's loader, wrapped to hand it a seed (Math.random is the page's)
+  // and the canvas's CSS height before start runs.
   const loader = {
     async load(source, imports) {
       mod = await wasmLoader.load(source, imports);
-      const st = mod.views().storage;
-      st.CLIENT_UI[5] = 1 + Math.floor(Math.random() * 0x7ffffff0);
-      const cssHeight = () => { mod.views().storage.CLIENT_UI[6] = Math.round(canvas.getBoundingClientRect().height || innerHeight); };
+      ui()[5] = 1 + Math.floor(Math.random() * 0x7ffffff0);
+      const cssHeight = () => { ui()[6] = Math.round(canvas.getBoundingClientRect().height || innerHeight); };
       cssHeight();
       addEventListener("resize", cssHeight);
-      const socket = attachSocket(mod, { onClose: () => { $("gone").style.display = "grid"; } });
-      sounds = ringOver(mod.memory, mod.layout.SND_Q);
-      const step = mod.step.bind(mod);
-      return Object.create(mod, {
-        step: { value: () => {
-          socket.beforeStep();
-          step();
-          socket.afterStep();
-          if (sounds.size() > 0) playQueued();
-        } },
-      });
+      return mod;
     },
   };
+  const watchClose = setInterval(() => {
+    if (mod !== null && ui()[7] === 1) { $("gone").style.display = "grid"; clearInterval(watchClose); }
+  }, 500);
 
   try {
     globalThis.game = await startGfx(canvas, "./wasm/game.wasm", {
@@ -164,7 +126,6 @@
     u[2] = cls;
     u[0] = 1;
     $("join").style.display = "none";
-    unlock();
     canvas.focus({ preventScroll: true });
   };
 </script>

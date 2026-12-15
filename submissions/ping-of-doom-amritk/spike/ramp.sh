@@ -8,7 +8,7 @@
 #   spike/ramp.sh nish          # ours
 #
 # Run ops/tune-linux.sh once as root first (socket buffers, fd limits).
-# env: SERVER_CPUS (0-3,16-19) BOT_CPUS (4-15,20-31) WORKERS (the server CPUs) SEED (42) START (1000) STEP (1000)
+# env: SERVER_BIN (build here) SERVER_CPUS (0-3,16-19) BOT_CPUS (4-15,20-31) WORKERS (the server CPUs) SEED (42) START (1000) STEP (1000)
 #      STEP_SECS (60) WINDOW (45) MAX (0 = until a step fails) PORT (7000)
 # Writes results/<who>-<time>/{ramp.json,bot.log,server.log,cpu.log}.
 set -euo pipefail
@@ -48,7 +48,10 @@ case "$WHO" in
     MAP="$ROOT/data/tidepool_terrain.txt"
     SERVER=("$ROOT/target/release/tide-server" --port "$PORT" --ports 16 --transport udp --terrain "$MAP")
     BOT_MAP=(--terrain "$MAP") ;;
-  nish) bash "$HERE/build.sh" >/dev/null; SERVER=("$HERE/bin/ping-of-doom") ;;
+  nish)
+    # SERVER_BIN: ramp a binary built elsewhere (an A/B of two compilers) as is
+    if [ -n "${SERVER_BIN:-}" ]; then SERVER=("$SERVER_BIN")
+    else bash "$HERE/build.sh" >/dev/null; SERVER=("$HERE/bin/ping-of-doom"); fi ;;
   *) echo "unknown server: $WHO" >&2; exit 64 ;;
 esac
 

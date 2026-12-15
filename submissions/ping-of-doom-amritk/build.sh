@@ -24,4 +24,4 @@ mkdir -p build/wasm web/wasm web/nish
 "$PKG/scripts/build.sh" build/wasm/*.ll "$PKG/runtime/runtime-wasm.c" client/multi3.c \
   -o web/wasm/game.wasm --profile wasm-host --memory 64
 rm -f web/wasm/game.d.ts web/wasm/game.wasm.sites.json
-for f in page-gfx.mjs page.mjs; do cp "$PKG/runtime/$f" web/nish/; done
+for f in page-gfx.mjs page.mjs page-socket.mjs; do cp "$PKG/runtime/$f" web/nish/; done

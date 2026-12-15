@@ -1,21 +1,21 @@
 // Ping of Doom — 2.5D isometric browser client on nish/gfx (wasm32 in a page
 // under nish/page/gfx). Sprites of one atlas (./draw.ts) on the GPU, input
 // through a GfxActionMap (keys, mouse, gamepads and a GfxStick on touch),
-// sounds made with nish/synth and queued on a nish/host/ring for the page.
+// sounds made with nish/synth and played through nish/gfx/audio.
 // Shares ../src/bosses.ts and ../src/core.ts with the server; talks to
 // tide-bridge at /ws through ./socket.ts.
 import { App, runApp } from "nish/gfx"
 import { GfxActionMap } from "nish/gfx/actions"
 import { GFX_AXIS_LEFT_X, GFX_AXIS_LEFT_Y, GFX_PAD_NORTH, GFX_PAD_SOUTH, GfxInput, gfxReadInput } from "nish/gfx/input"
 import { GfxStick } from "nish/gfx/touch"
-import { ringPush } from "nish/host/ring"
+import { GFX_NO_SOUND, gfxAddSound, gfxPlaySound } from "nish/gfx/audio"
 import { RASTER_SOLID, rasterMix, rasterPixel } from "nish/raster"
 import { SYNTH_NOISE, SYNTH_SQUARE, SYNTH_TRIANGLE, synthSilence, synthTone } from "nish/synth"
 import { ACTION_PRESS, EVENT_KEY, KEY_CHAR, KEY_DOWN, KEY_LEFT, KEY_RIGHT, KEY_SPACE, KEY_UP, MOUSE_LEFT } from "nish/term"
 import { bossEscapeLine, bossName, bossSpawnLine, bossTitle } from "../src/bosses"
 import { HOT_RADIUS } from "../src/core"
 import { Draw, drawSetup } from "./draw"
-import { SOCKET_IDLE, SOCKET_OPEN, socketConnect, socketReceive, socketSend, socketState } from "./socket"
+import { SOCKET_CLOSED, SOCKET_IDLE, SOCKET_OPEN, socketConnect, socketReceive, socketSend, socketState } from "nish/host/socket"
 
 // ------------------------------------------------------------ protocol
 const C_HELLO: i32 = 0x01
@@ -61,24 +61,24 @@ const SND_WIN: i32 = 4
 
 // Module storage the page reads and writes (web/index.html):
 // PLAYER_NAME: the join card's name, 32 bytes packed 4 to a word.
-// CLIENT_UI: [0 wantJoin, 1 nameLen, 2 class, 3 joined, 4 touch device seen, 5 seed, 6 screen height in CSS pixels]
-// SND_Q: a nish/host/ring of sound ids the page plays after each step.
-// SND_PCM / SND_INFO: every sound's samples, made once in start:
-//   SND_INFO = [count, rate, offset0, length0, offset1, length1, ...].
+// CLIENT_UI: [0 wantJoin, 1 nameLen, 2 class, 3 joined, 4 touch device seen, 5 seed, 6 screen height in CSS pixels, 7 connection lost]
 export const PLAYER_NAME: Int32Array = new Int32Array(8)
 export const CLIENT_UI: Int32Array = new Int32Array(16)
-export const SND_Q: Int32Array = new Int32Array(2 + 64)
-export const SND_PCM: Float32Array = new Float32Array(48000)
-export const SND_INFO: Int32Array = new Int32Array(2 + 2 * 8)
 
-const playSound = (id: i32): void => {
-  ringPush(SND_Q, id)
+// Each SND_* sound's id from gfxAddSound, GFX_NO_SOUND until start adds it.
+const SOUND_ID: Int32Array = new Int32Array(8)
+
+const playSound = (n: i32): void => {
+  const id: i32 = SOUND_ID[n]
+  if (id !== GFX_NO_SOUND) {
+    gfxPlaySound(id, 0.6, 0.0)
+  }
 }
 
-// Scratch byte buffers (packed 4 bytes/word in Int32Array storage)
-const inbox: Int32Array = new Int32Array(16384) // 65536 bytes
-const rxBuf: Int32Array = new Int32Array(32768) // 131072 bytes
-const txBuf: Int32Array = new Int32Array(64) // 256 bytes
+// Scratch byte buffers for nish/host/socket's messages
+const inbox: u8[] = new Array<u8>(65536)
+const rxBuf: u8[] = new Array<u8>(131072)
+const txBuf: u8[] = new Array<u8>(256)
 
 // Entity / ring / pop pools in module storage (zero per-frame allocs)
 const entId: Int32Array = new Int32Array(MAX_ENT)
@@ -124,37 +124,38 @@ const tileHash = (x: i32, y: i32): f64 => {
   return v - Math.floor(v)
 }
 
-const getB = (b: Int32Array, o: i32): i32 => {
-  const wi: i32 = o / 4
-  return (b[wi] >> ((o & 3) * 8)) & 0xff
+const getB = (b: u8[], o: i32): i32 => toI32(b[o])
+const setB = (b: u8[], o: i32, v: i32): void => {
+  b[o] = toU8(v & 0xff)
 }
-const setB = (b: Int32Array, o: i32, v: i32): void => {
-  const wi: i32 = o / 4
+// PLAYER_NAME's bytes, packed 4 to a word so the page can write them as an Int32Array.
+const nameByte = (o: i32): i32 => (PLAYER_NAME[o / 4] >> ((o & 3) * 8)) & 0xff
+const setNameByte = (o: i32, v: i32): void => {
   const sh: i32 = (o & 3) * 8
-  b[wi] = (b[wi] & ~(0xff << sh)) | ((v & 0xff) << sh)
+  PLAYER_NAME[o / 4] = (PLAYER_NAME[o / 4] & ~(0xff << sh)) | ((v & 0xff) << sh)
 }
-const getU16 = (b: Int32Array, o: i32): i32 => getB(b, o) | (getB(b, o + 1) << 8)
-const getU32 = (b: Int32Array, o: i32): u32 =>
+const getU16 = (b: u8[], o: i32): i32 => getB(b, o) | (getB(b, o + 1) << 8)
+const getU32 = (b: u8[], o: i32): u32 =>
   toU32(getB(b, o)) |
   (toU32(getB(b, o + 1)) << toU32(8)) |
   (toU32(getB(b, o + 2)) << toU32(16)) |
   (toU32(getB(b, o + 3)) << toU32(24))
-const getU64 = (b: Int32Array, o: i32): u64 => toU64(getU32(b, o)) | (toU64(getU32(b, o + 4)) << toU64(32))
-const getF32 = (b: Int32Array, o: i32): f64 => toF64(bitsToF32(toI32(getU32(b, o))))
+const getU64 = (b: u8[], o: i32): u64 => toU64(getU32(b, o)) | (toU64(getU32(b, o + 4)) << toU64(32))
+const getF32 = (b: u8[], o: i32): f64 => toF64(bitsToF32(toI32(getU32(b, o))))
 
-const putU16 = (b: Int32Array, o: i32, v: i32): void => {
+const putU16 = (b: u8[], o: i32, v: i32): void => {
   setB(b, o, v & 0xff)
   setB(b, o + 1, (v >> 8) & 0xff)
 }
-const putU32 = (b: Int32Array, o: i32, v: u32): void => {
+const putU32 = (b: u8[], o: i32, v: u32): void => {
   setB(b, o, toI32(v & toU32(0xff)))
   setB(b, o + 1, toI32((v >> toU32(8)) & toU32(0xff)))
   setB(b, o + 2, toI32((v >> toU32(16)) & toU32(0xff)))
   setB(b, o + 3, toI32((v >> toU32(24)) & toU32(0xff)))
 }
-const putF32 = (b: Int32Array, o: i32, v: f64): void => putU32(b, o, toU32(f32ToBits(toF32(v))))
+const putF32 = (b: u8[], o: i32, v: f64): void => putU32(b, o, toU32(f32ToBits(toF32(v))))
 
-const decodeAscii = (b: Int32Array, o: i32, n: i32): string => {
+const decodeAscii = (b: u8[], o: i32, n: i32): string => {
   let s: string = ""
   for (let i: i32 = 0; i < n; i++) {
     s = s + String.fromCharCode(getB(b, o + i))
@@ -339,10 +340,10 @@ class GameState {
     let n: i32 = CLIENT_UI[1]
     if (n < 1) {
       n = 4
-      setB(PLAYER_NAME, 0, 104)
-      setB(PLAYER_NAME, 1, 101)
-      setB(PLAYER_NAME, 2, 114)
-      setB(PLAYER_NAME, 3, 111)
+      setNameByte(0, 104)
+      setNameByte(1, 101)
+      setNameByte(2, 114)
+      setNameByte(3, 111)
     }
     if (n > 16) {
       n = 16
@@ -352,7 +353,7 @@ class GameState {
     setB(txBuf, 2, C_HELLO)
     setB(txBuf, 3, n)
     for (let i: i32 = 0; i < n; i++) {
-      setB(txBuf, 4 + i, getB(PLAYER_NAME, i))
+      setB(txBuf, 4 + i, nameByte(i))
     }
     socketSend(txBuf, 0, 2 + flen)
   }
@@ -716,9 +717,12 @@ class GameState {
       this.sentHello = true
       this.sendHello()
     }
+    if (this.sentHello && socketState() === SOCKET_CLOSED) {
+      CLIENT_UI[7] = 1
+    }
     let n: i32 = socketReceive(inbox, 0)
     while (n >= 0) {
-      if (this.rxLen + n <= toI32(rxBuf.length) * 4) {
+      if (this.rxLen + n <= toI32(rxBuf.length)) {
         for (let i: i32 = 0; i < n; i++) {
           setB(rxBuf, this.rxLen + i, getB(inbox, i))
         }
@@ -1410,27 +1414,12 @@ const makeSound = (id: i32): f64[] => {
   return []
 }
 
-// Every sound into SND_PCM, its place in SND_INFO, for the page to load once.
-const bakeSounds = (): void => {
-  let at: i32 = 0
-  let n: i32 = 0
-  while (n < 8) {
+// Every sound, added once for gfxPlaySound.
+const addSounds = (): void => {
+  for (let n: i32 = 0; n < 8; n++) {
     const buf = makeSound(n)
-    const len: i32 = toI32(buf.length)
-    if (len === 0 || at + len > toI32(SND_PCM.length)) {
-      break
-    }
-    for (let i: i32 = 0; i < len; i++) {
-      const v: f64 = buf[i]
-      SND_PCM[at + i] = toF32(fmax(-1.0, fmin(1.0, v)))
-    }
-    SND_INFO[2 + 2 * n] = at
-    SND_INFO[3 + 2 * n] = len
-    at = at + len
-    n = n + 1
+    SOUND_ID[n] = buf.length === 0 ? GFX_NO_SOUND : gfxAddSound(buf, SOUND_RATE)
   }
-  SND_INFO[0] = n
-  SND_INFO[1] = SOUND_RATE
 }
 
 // ------------------------------------------------------------ nish/gfx hooks
@@ -1452,7 +1441,7 @@ export const start = (): i32 => {
   // The page writes a random seed into CLIENT_UI[5] before start runs.
   ROOT[0] = new GameState(CLIENT_UI[5])
   drawSetup()
-  bakeSounds()
+  addSounds()
   const app = new App(draw)
   app.step = step
   app.title = "Ping of Doom"

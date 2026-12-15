@@ -12,20 +12,20 @@ browser client is Nish too: [client/main.ts](client/main.ts) is a `nish/gfx` gam
 `build.sh` to `web/wasm/` and run by `nish/page/gfx` on WebGPU. Sprites of one atlas made with
 `nish/raster` ([client/draw.ts](client/draw.ts)), input through a `GfxActionMap` (WASD or arrows
 to walk, F to run to the boss, Space or click to attack; a gamepad's left stick, south and north
-buttons; a floating `GfxStick` with HIT and RUN buttons on touch), sounds from `nish/synth` queued
-on a `nish/host/ring`, and the WebSocket through two byte rings in module storage
-([client/socket.ts](client/socket.ts), [web/page-socket.mjs](web/page-socket.mjs)). The earlier
+buttons; a floating `GfxStick` with HIT and RUN buttons on touch), sounds from `nish/synth` played
+through `nish/gfx/audio`, and the WebSocket through `nish/host/socket`, which `nish/page/gfx`
+pumps. The earlier
 plain-JavaScript client is `web/classic.html`, for browsers without WebGPU.
 
 - **Language:** [Nish](https://github.com/amritk/nish), a TypeScript-syntax language compiled
-  ahead of time to native code through LLVM. Nish 0.66.0 is pinned in `install.sh` (the client needs its `nish/gfx` input: `GfxActionMap`, `GfxStick`).
+  ahead of time to native code through LLVM. Nish 0.67.0 is pinned in `install.sh` (the client needs its `nish/gfx` input, audio and `nish/host/socket`).
 - **Dependencies:** none outside Nish's standard library (`nish:net`, `nish/sync/shm`, `nish/bytes`,
   prefork).
 
 ## Running it
 
 ```bash
-sudo ./install.sh                 # clang-18, Node 22, nish@0.66.0 into /opt/nish
+sudo ./install.sh                 # clang-18, Node 22, nish@0.67.0 into /opt/nish
 ./build.sh                        # -> bin/ping-of-doom
 HOTSPOT_SEED=42 PORT=7000 ./run.sh
 # from the repo root, in another shell:
@@ -108,8 +108,8 @@ other 24, over loopback, so there is no NIC limit. `--step-secs 60`, the officia
 | Nish 0.64, same source (control) | ramp from 22k: 22k (p99 11 ms), 23k (p99 20) PASS. 24k FAIL. **23,000**, 80 KB/player/s |
 | Nish 0.64 + `udpSendBatch`, one 1,024-message flush at the end of the tick | 22k (p99 17), 23k (p99 27) PASS. 24k FAIL. **23,000**, 72 KB/player/s |
 | **Nish 0.64 + `udpSendBatch` every 64 messages (current)** | 22k (p99 14), 23k (p99 18), 24k (p99 27) PASS. 25k and 24.5k FAIL. **24,000**, 71 KB/player/s |
-
 | Renamed to Ping of Doom, same engine (2026-12-11, `spike/ramp.sh nish`, kernel *not* tuned) | 22k (p99 12), 23k (p99 21) PASS. 24k (p99 121) and 23.5k FAIL. **23,000**, 80 KB/player/s; server peak 5.5 of 8 cores |
+| Nish 0.67 against 0.64, same source (2026-12-15, `SERVER_BIN=... spike/ramp.sh nish` from 22k, quiet machine) | 0.67: 22k (p99 6), 23k (p99 15), 24k (p99 24) PASS, 24.5k FAIL. 0.64: 22k (p99 7), 23k (p99 15), 24k (p99 23) PASS, 24.5k FAIL. Both **24,000**, 84 and 86 KB/player/s |
 
 The bot seed is random and the crowd density changes from run to run, so ±1k between single
 ramps is noise. Compare builds with back-to-back ramps.
