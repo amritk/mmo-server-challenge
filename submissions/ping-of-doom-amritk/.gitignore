@@ -1,0 +1,5 @@
+bin/
+build/
+results/
+web/wasm/
+web/nish/
