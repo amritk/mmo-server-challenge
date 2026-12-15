@@ -126,26 +126,50 @@ export class Draw {
     this.quad(DISC_X, 0, BLOB, BLOB, x, y, 2.0 * rx * k, 2.0 * ry * k, 0.5, 0.5, 0.0, col, a)
   }
 
+  /** A rotated anti-aliased ellipse. */
+  ellipseRot(x: f64, y: f64, rx: f64, ry: f64, rot: f64, col: i32, a: f64): void {
+    const k: f64 = toF64(BLOB) / (2.0 * DISC_R)
+    this.quad(DISC_X, 0, BLOB, BLOB, x, y, 2.0 * rx * k, 2.0 * ry * k, 0.5, 0.5, rot, col, a)
+  }
+
   /** A soft halo of radius r. */
   glow(x: f64, y: f64, r: f64, col: i32, a: f64): void {
     this.quad(GLOW_X, 0, BLOB, BLOB, x, y, 2.0 * r, 2.0 * r, 0.5, 0.5, 0.0, col, a)
   }
 
+  /** A soft elliptical halo. */
+  glowEllipse(x: f64, y: f64, rx: f64, ry: f64, col: i32, a: f64): void {
+    this.quad(GLOW_X, 0, BLOB, BLOB, x, y, 2.0 * rx, 2.0 * ry, 0.5, 0.5, 0.0, col, a)
+  }
+
   /** A line `thick` pixels wide. */
   line(x0: f64, y0: f64, x1: f64, y1: f64, col: i32, thick: f64): void {
+    this.lineA(x0, y0, x1, y1, col, thick, 1.0)
+  }
+
+  /** A line `thick` pixels wide with alpha `a` (0..1). */
+  lineA(x0: f64, y0: f64, x1: f64, y1: f64, col: i32, thick: f64, a: f64): void {
     const dx: f64 = x1 - x0
     const dy: f64 = y1 - y0
     const len: f64 = Math.sqrt(dx * dx + dy * dy)
     if (len < 0.01) {
       return
     }
-    this.quad(WHITE_X + 2, 2, 2, 2, (x0 + x1) * 0.5, (y0 + y1) * 0.5, len, thick, 0.5, 0.5, Math.atan2(dy, dx), col, 1.0)
+    this.quad(WHITE_X + 2, 2, 2, 2, (x0 + x1) * 0.5, (y0 + y1) * 0.5, len, thick, 0.5, 0.5, Math.atan2(dy, dx), col, a)
   }
 
   /** Text in the 5×7 font, each font pixel `scale` virtual pixels, its top-left at (x, y). */
   text(x: f64, y: f64, scale: i32, s: string, col: i32): void {
+    this.textA(x, y, toF64(scale), s, col, 1.0)
+  }
+
+  /** Text with fractional scale and alpha `a` (0..1). */
+  textA(x: f64, y: f64, scale: f64, s: string, col: i32, a: f64): void {
+    if (!(a > 0.01)) {
+      return
+    }
     const n: i32 = toI32(s.length)
-    const k: f64 = toF64(scale) / toF64(GLYPH_S)
+    const k: f64 = scale / toF64(GLYPH_S)
     for (let i: i32 = 0; i < n; i++) {
       let c: i32 = toI32(s.charCodeAt(i))
       if (c === 32) {
@@ -157,9 +181,9 @@ export class Draw {
       const g: i32 = c - 32
       const tx: i32 = (g % PER_ROW) * CELL_W
       const ty: i32 = FONT_Y + (g / PER_ROW) * CELL_H
-      const gx: f64 = x + toF64(i * 6 * scale) - toF64(PAD) * k
+      const gx: f64 = x + toF64(i) * 6.0 * scale - toF64(PAD) * k
       const gy: f64 = y - toF64(PAD) * k
-      this.quad(tx, ty, CELL_W, CELL_H, gx, gy, toF64(CELL_W) * k, toF64(CELL_H) * k, 0.0, 0.0, 0.0, col, 1.0)
+      this.quad(tx, ty, CELL_W, CELL_H, gx, gy, toF64(CELL_W) * k, toF64(CELL_H) * k, 0.0, 0.0, 0.0, col, a)
     }
   }
 
@@ -185,5 +209,12 @@ export class Draw {
     const x: f64 = cx - toF64(rasterTextWidth(s, scale)) * 0.5
     this.text(x + 1.0, y + 1.0, scale, s, 0x050408)
     this.text(x, y, scale, s, col)
+  }
+
+  /** Text centred on cx with fractional scale and alpha `a`, with a dark drop shadow. */
+  textCenterA(cx: f64, y: f64, scale: f64, s: string, col: i32, a: f64): void {
+    const x: f64 = cx - toF64(rasterTextWidth(s, 1)) * scale * 0.5
+    this.textA(x + 1.0, y + 1.0, scale, s, 0x050408, a * 0.85)
+    this.textA(x, y, scale, s, col, a)
   }
 }

@@ -52,6 +52,8 @@ const ISO_K: f64 = 1.65
 const MAX_ENT: i32 = 512
 const MAX_RING: i32 = 64
 const MAX_POP: i32 = 48
+const MAX_PART: i32 = 256
+const MAX_PROJ: i32 = 160
 
 // Sounds
 const SND_SWING: i32 = 0
@@ -92,6 +94,35 @@ const entVY: Float64Array = new Float64Array(MAX_ENT)
 const entFlags: Int32Array = new Int32Array(MAX_ENT)
 const entSeen: Int32Array = new Int32Array(MAX_ENT)
 const entSwing: Float64Array = new Float64Array(MAX_ENT)
+const entFace: Float64Array = new Float64Array(MAX_ENT)
+const entWalk: Float64Array = new Float64Array(MAX_ENT)
+const entSpeed: Float64Array = new Float64Array(MAX_ENT)
+
+// Particles (zero-alloc fixed pool): kind 0 = glow spark, 1 = solid dust/confetti, 2 = expanding iso shockwave
+const partActive: Int32Array = new Int32Array(MAX_PART)
+const partKind: Int32Array = new Int32Array(MAX_PART)
+const partCol: Int32Array = new Int32Array(MAX_PART)
+const partX: Float64Array = new Float64Array(MAX_PART)
+const partY: Float64Array = new Float64Array(MAX_PART)
+const partZ: Float64Array = new Float64Array(MAX_PART)
+const partVX: Float64Array = new Float64Array(MAX_PART)
+const partVY: Float64Array = new Float64Array(MAX_PART)
+const partVZ: Float64Array = new Float64Array(MAX_PART)
+const partAge: Float64Array = new Float64Array(MAX_PART)
+const partLife: Float64Array = new Float64Array(MAX_PART)
+const partSize: Float64Array = new Float64Array(MAX_PART)
+
+// Attack projectiles flying from players toward the boss
+const projActive: Int32Array = new Int32Array(MAX_PROJ)
+const projCls: Int32Array = new Int32Array(MAX_PROJ)
+const projCol: Int32Array = new Int32Array(MAX_PROJ)
+const projBig: Int32Array = new Int32Array(MAX_PROJ)
+const projX0: Float64Array = new Float64Array(MAX_PROJ)
+const projY0: Float64Array = new Float64Array(MAX_PROJ)
+const projX1: Float64Array = new Float64Array(MAX_PROJ)
+const projY1: Float64Array = new Float64Array(MAX_PROJ)
+const projAge: Float64Array = new Float64Array(MAX_PROJ)
+const projDur: Float64Array = new Float64Array(MAX_PROJ)
 
 const ringActive: Int32Array = new Int32Array(MAX_RING)
 const ringNo: Int32Array = new Int32Array(MAX_RING)
@@ -180,6 +211,45 @@ const classColor = (cls: i32): i32 => {
   return 0xd9534f
 }
 
+const className = (cls: i32): string => {
+  if (cls === 1) {
+    return "MAGE"
+  }
+  if (cls === 2) {
+    return "RANGER"
+  }
+  if (cls === 3) {
+    return "CLERIC"
+  }
+  return "WARRIOR"
+}
+
+const classAttackName = (cls: i32): string => {
+  if (cls === 1) {
+    return "ARCANE BOLT"
+  }
+  if (cls === 2) {
+    return "PIERCING SHOT"
+  }
+  if (cls === 3) {
+    return "HOLY SMITE"
+  }
+  return "CLEAVE"
+}
+
+const classCritName = (cls: i32): string => {
+  if (cls === 1) {
+    return "METEOR NOVA"
+  }
+  if (cls === 2) {
+    return "STARFALL VOLLEY"
+  }
+  if (cls === 3) {
+    return "JUDGMENT"
+  }
+  return "EXECUTION"
+}
+
 const bossColor = (kind: i32): i32 => {
   const k: i32 = kind % 6
   if (k === 0) {
@@ -238,6 +308,14 @@ class GameState {
   curDx: f64 = 0.0
   curDy: f64 = 0.0
   lastUseMs: f64 = -10000.0
+  mySwing: f64 = 0.0
+  myCastText: string = ""
+  myCastUntil: f64 = 0.0
+  myFace: f64 = 1.0
+  myWalk: f64 = 0.0
+  mySpeed: f64 = 0.0
+  myDustCd: f64 = 0.0
+  emberCd: f64 = 0.0
   autoRun: boolean = false
   hurtFlash: f64 = 0.0
   shake: f64 = 0.0
@@ -263,6 +341,11 @@ class GameState {
   bossHpPm: i32 = 1000
   bossAlive: boolean = false
   bossOver: i32 = -1
+  bossDrop: f64 = 0.0
+  bossHitFlash: f64 = 0.0
+  bossDeathT: f64 = 0.0
+  partCursor: i32 = 0
+  projCursor: i32 = 0
 
   hasRumble: boolean = false
   rumbleKind: i32 = 0
@@ -427,7 +510,70 @@ class GameState {
     setB(txBuf, 2, C_USE)
     putU32(txBuf, 3, this.useSeq)
     socketSend(txBuf, 0, 7)
+    this.mySwing = 1.0
+    this.myCastText = `${classAttackName(this.myCls)}!`
+    this.myCastUntil = this.nowTime + 550.0
+    if (this.bossId !== toU32(0) && this.bossAlive) {
+      const bdx: f64 = (this.bossX - this.myVX) - (this.bossY - this.myVY)
+      if (bdx < -1.0) {
+        this.myFace = -1.0
+      } else if (bdx > 1.0) {
+        this.myFace = 1.0
+      }
+      const d2: f64 = (this.bossX - this.myVX) * (this.bossX - this.myVX) + (this.bossY - this.myVY) * (this.bossY - this.myVY)
+      if (d2 <= (REACH + 20.0) * (REACH + 20.0)) {
+        this.spawnAttackFx(this.myVX, this.myVY, this.myCls, 1, true)
+      }
+    }
     playSound(SND_SWING)
+  }
+
+  spawnPart(x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64, life: f64, size: f64, col: i32, kind: i32): void {
+    const i: i32 = this.partCursor
+    this.partCursor = (i + 1) % MAX_PART
+    partActive[i] = 1
+    partKind[i] = kind
+    partCol[i] = col
+    partX[i] = x
+    partY[i] = y
+    partZ[i] = z
+    partVX[i] = vx
+    partVY[i] = vy
+    partVZ[i] = vz
+    partAge[i] = 0.0
+    partLife[i] = life
+    partSize[i] = size
+  }
+
+  spawnBurst(wx: f64, wy: f64, z: f64, count: i32, speed: f64, col: i32, kind: i32, size: f64): void {
+    for (let k: i32 = 0; k < count; k++) {
+      const a: f64 = this.nextRand() * 6.2831853 + 3.1415926
+      const sp: f64 = (0.35 + (this.nextRand() + 0.5) * 0.85) * speed
+      const vz: f64 = 40.0 + (this.nextRand() + 0.5) * 90.0
+      this.spawnPart(wx, wy, z, Math.cos(a) * sp, Math.sin(a) * sp, vz, 0.35 + (this.nextRand() + 0.5) * 0.45, size, col, kind)
+    }
+  }
+
+  spawnAttackFx(wx: f64, wy: f64, cls: i32, act: i32, isSelf: boolean): void {
+    if (this.bossId === toU32(0) || !this.bossAlive) {
+      return
+    }
+    const shots: i32 = cls === 2 && act >= 2 ? 3 : 1
+    for (let s: i32 = 0; s < shots; s++) {
+      const i: i32 = this.projCursor
+      this.projCursor = (i + 1) % MAX_PROJ
+      projActive[i] = 1
+      projCls[i] = cls
+      projBig[i] = act >= 3 ? 2 : act >= 2 ? 1 : isSelf ? 1 : 0
+      projCol[i] = act >= 3 ? 0xff4dff : act >= 2 ? 0xffcf5a : cls === 1 ? 0xb48eff : cls === 2 ? 0x6ce8a5 : cls === 3 ? 0xfff0a0 : 0xff7b7b
+      projX0[i] = wx
+      projY0[i] = wy
+      const spread: f64 = shots === 3 ? toF64(s - 1) * 26.0 : 0.0
+      projX1[i] = this.bossX + this.nextRand() * 22.0 + spread
+      projY1[i] = this.bossY + this.nextRand() * 22.0 - spread * 0.5
+      projAge[i] = 0.0
+      projDur[i] = cls === 0 ? 0.17 : cls === 3 ? 0.24 : cls === 2 ? 0.22 : 0.30
+    }
   }
 
   findEnt(id: u32): i32 {
@@ -456,6 +602,9 @@ class GameState {
       entFlags[i] = entFlags[last]
       entSeen[i] = entSeen[last]
       entSwing[i] = entSwing[last]
+      entFace[i] = entFace[last]
+      entWalk[i] = entWalk[last]
+      entSpeed[i] = entSpeed[last]
     }
   }
 
@@ -553,9 +702,18 @@ class GameState {
           entVY[idx] = y
           entFlags[idx] = fl
           entSwing[idx] = 0.0
+          entFace[idx] = 1.0
+          entWalk[idx] = (x + y) * 0.07
+          entSpeed[idx] = 0.0
         }
         if ((fl >> 5) !== 0 && (entFlags[idx] >> 5) === 0) {
           entSwing[idx] = 1.0
+          if (this.bossId !== toU32(0) && this.bossAlive) {
+            const d2: f64 = (this.bossX - x) * (this.bossX - x) + (this.bossY - y) * (this.bossY - y)
+            if (d2 <= (REACH + 20.0) * (REACH + 20.0)) {
+              this.spawnAttackFx(x, y, fl & 3, fl >> 5, false)
+            }
+          }
         }
         entX[idx] = x
         entY[idx] = y
@@ -619,10 +777,15 @@ class GameState {
       this.bossAlive = true
       this.bossHpPm = 1000
       this.bossOver = -1
+      this.bossDrop = 1.0
+      this.bossHitFlash = 0.0
+      this.bossDeathT = 0.0
       this.myFightDmg = 0
       this.hasRumble = false
       this.clearRings()
       this.shake = 1.0
+      this.spawnPart(this.bossX, this.bossY, 0.0, 0.0, 0.0, 0.0, 0.65, 180.0, 0xffcf5a, 2)
+      this.spawnBurst(this.bossX, this.bossY, 10.0, 22, 130.0, 0xff9f40, 1, 4.0)
       playSound(SND_ROAR)
       this.showBanner(bossName(this.bossKind), bossTitle(this.bossKind), bossSpawnLine(this.bossKind), 4200.0)
     } else if (op === X_BOSS) {
@@ -651,7 +814,14 @@ class GameState {
       }
       const d: i32 = getU16(rxBuf, p + 4)
       this.myFightDmg = getU32(rxBuf, p + 6)
+      this.bossHitFlash = d >= 40 ? 1.0 : 0.65
+      if (d >= 40) {
+        this.myCastText = `${classCritName(this.myCls)}!`
+        this.myCastUntil = this.nowTime + 750.0
+        this.spawnAttackFx(this.myVX, this.myVY, this.myCls, d >= 150 ? 3 : 2, true)
+      }
       this.spawnPop(this.bossX + this.nextRand() * 36.0, this.bossY + this.nextRand() * 36.0, d, 0)
+      this.spawnBurst(this.bossX, this.bossY, 45.0, d >= 150 ? 24 : d >= 40 ? 12 : 6, d >= 40 ? 120.0 : 75.0, d >= 150 ? 0xff4dff : d >= 40 ? 0xffcf5a : 0xffffff, 0, d >= 40 ? 5.0 : 3.2)
       if (d >= 12) {
         playSound(SND_CRIT)
       }
@@ -695,6 +865,7 @@ class GameState {
       }
       this.bossAlive = false
       this.bossOver = how
+      this.bossDeathT = 0.01
       this.clearRings()
       if (this.mvpN > 0) {
         this.mvpUntil = this.nowTime + 6500.0
@@ -703,7 +874,10 @@ class GameState {
         if (this.myFightDmg > toU32(0)) {
           this.myKills = this.myKills + 1
         }
-        this.shake = 0.7
+        this.shake = 0.85
+        this.spawnPart(this.bossX, this.bossY, 0.0, 0.0, 0.0, 0.0, 0.8, 260.0, 0xffcf5a, 2)
+        this.spawnBurst(this.bossX, this.bossY, 35.0, 28, 150.0, 0xffcf5a, 0, 5.0)
+        this.spawnBurst(this.bossX, this.bossY, 30.0, 20, 120.0, 0xff5a8a, 1, 3.8)
         playSound(SND_WIN)
         this.showBanner(
           `${bossName(this.bossKind)} DEFEATED`,
@@ -1019,9 +1193,11 @@ class GameState {
       if (ft >= toF64(ringAt[i])) {
         if (ringBoom[i] === 0.0) {
           ringBoom[i] = this.nowTime
+          this.spawnPart(rx, ry, 0.0, 0.0, 0.0, 0.0, 0.42, rr * 1.25, 0xff9a44, 2)
+          this.spawnBurst(rx, ry, 6.0, 8, 95.0, 0xff6b35, 0, 3.2)
           const d: f64 = Math.sqrt((this.myX - rx) * (this.myX - rx) + (this.myY - ry) * (this.myY - ry))
-          if (d < rr + 200.0 && this.shake < 0.3) {
-            this.shake = 0.3
+          if (d < rr + 200.0 && this.shake < 0.35) {
+            this.shake = 0.35
           }
         }
         const t: f64 = (this.nowTime - ringBoom[i]) / 420.0
@@ -1047,53 +1223,157 @@ class GameState {
     }
   }
 
-  drawPlayer(wx: f64, wy: f64, fl: i32, swing: f64, isSelf: boolean): void {
+  drawPlayer(wx: f64, wy: f64, fl: i32, swing: f64, face: f64, walk: f64, speed: f64, isSelf: boolean): void {
     const sx: f64 = this.isoX(wx, wy)
     const sy: f64 = this.isoY(wx, wy)
-    if (sx < -40.0 || sx > toF64(this.vw) + 40.0 || sy < -60.0 || sy > toF64(this.vh) + 40.0) {
+    if (sx < -48.0 || sx > toF64(this.vw) + 48.0 || sy < -72.0 || sy > toF64(this.vh) + 48.0) {
       return
     }
     const s: f64 = isSelf ? 1.85 : 1.6
     const cls: i32 = fl & 3
     const ghost: boolean = (fl & 4) !== 0
     if (ghost) {
-      const bob: f64 = Math.sin(this.nowTime / 260.0 + wx * 0.1) * 3.0
-      this.dr.disc(sx, sy - 16.0 * s + bob, 5.0 * s, 0xbcd0ff, isSelf ? 0.7 : 0.35)
-      this.dr.rect((sx - 4.0 * s), (sy - 15.0 * s + bob), (sx + 4.0 * s), (sy - 7.0 * s + bob), 0xbcd0ff, isSelf ? 160 : 80)
+      const bob: f64 = Math.sin(this.nowTime / 240.0 + wx * 0.1) * 3.5
+      const sway: f64 = Math.cos(this.nowTime / 320.0 + wy * 0.1) * 1.5
+      this.dr.ellipse(sx, sy, 5.5 * s, 2.2 * s, 0x3a5299, isSelf ? 0.35 : 0.18)
+      this.dr.glow(sx + sway, sy - 14.0 * s + bob, 11.0 * s, 0x8fb4ff, isSelf ? 0.38 : 0.2)
+      this.dr.ellipse(sx + sway, sy - 11.0 * s + bob, 4.4 * s, 6.2 * s, 0xbcd0ff, isSelf ? 0.65 : 0.34)
+      this.dr.disc(sx + sway, sy - 17.0 * s + bob, 4.5 * s, 0xd8e6ff, isSelf ? 0.78 : 0.42)
+      this.dr.disc(sx + sway + face * 1.5 * s, sy - 17.5 * s + bob, 1.0 * s, 0x1a2644, isSelf ? 0.8 : 0.45)
       if (isSelf) {
-        this.dr.textCenter((sx), (sy - 32.0 * s), 1, this.myName, 0xbcd0ff)
+        this.dr.textCenter(sx, sy - 33.0 * s, 1, this.myName, 0xbcd0ff)
       }
       return
     }
-    this.dr.rect((sx - 5.0 * s), (sy - 2.0), (sx + 5.0 * s), (sy + 2.0), 0x06040a, 120)
+
+    // Walk cycle bounce, stride, and squash-and-stretch
+    const runAmt: f64 = fmin(1.0, speed / 75.0)
+    const stride: f64 = Math.sin(walk) * runAmt
+    const bounce: f64 = Math.abs(Math.sin(walk)) * 2.8 * runAmt
+    const idleBob: f64 = (1.0 - runAmt) * Math.sin(this.nowTime / 340.0 + wx * 0.05) * 0.9
+    const by: f64 = sy - bounce - idleBob
+    const swingLean: f64 = swing > 0.0 ? Math.sin(swing * 3.14159) * 5.5 : 0.0
+    const lean: f64 = swingLean * face + runAmt * 1.6 * face
+
+    // Soft elliptical shadow + subtle golden self-ring
+    const shScale: f64 = 1.0 - bounce * 0.04
+    if (isSelf) {
+      const pulse: f64 = 0.5 + 0.5 * Math.sin(this.nowTime / 220.0)
+      this.dr.ellipse(sx, sy, (9.5 + pulse * 1.2) * s, (4.4 + pulse * 0.5) * s, 0xffcf5a, 0.28 + pulse * 0.14)
+      this.dr.glowEllipse(sx, sy, 12.0 * s, 5.5 * s, 0xffcf5a, 0.22)
+    }
+    this.dr.ellipse(sx, sy, 6.2 * s * shScale, 2.7 * s * shScale, 0x06040a, 0.55)
+
     const bodyCol: i32 = isSelf ? 0xffcf5a : classColor(cls)
-    const lean: f64 = swing > 0.0 ? Math.sin(swing * 3.14159) * 5.0 : 0.0
-    this.dr.rect((sx - 3.5 * s + lean * 0.3), (sy - 14.0 * s), (sx + 3.5 * s + lean * 0.3), (sy - 1.0 * s), bodyCol, RASTER_SOLID)
-    this.dr.disc(sx + lean * 0.5, sy - 16.5 * s, 3.2 * s, 0xf2d6b3, 1.0)
-    if (cls === 1) {
-      this.dr.rect((sx - 3.0 * s + lean * 0.5), (sy - 23.0 * s), (sx + 3.0 * s + lean * 0.5), (sy - 19.0 * s), 0x6f42c1, RASTER_SOLID)
-    } else if (cls === 2) {
-      this.dr.rect((sx - 3.5 * s + lean * 0.5), (sy - 20.0 * s), (sx + 3.5 * s + lean * 0.5), (sy - 17.5 * s), 0x2d8659, RASTER_SOLID)
-    } else if (cls === 3) {
-      this.dr.rect((sx - 3.5 * s + lean * 0.5), (sy - 22.0 * s), (sx + 3.5 * s + lean * 0.5), (sy - 20.5 * s), 0xffec99, RASTER_SOLID)
-    } else {
-      this.dr.rect((sx - 1.2 * s + lean * 0.5), (sy - 22.0 * s), (sx + 1.2 * s + lean * 0.5), (sy - 18.5 * s), 0xc9302c, RASTER_SOLID)
+    const darkCol: i32 = rasterMix(bodyCol, 0x000000, 0.42)
+    const capeCol: i32 = isSelf ? 0xe08a1e : rasterMix(bodyCol, 0x0c0816, 0.3)
+
+    // Flowing cape behind moving characters
+    if (runAmt > 0.1 || cls === 1 || cls === 2) {
+      const capeWag: f64 = Math.sin(walk * 1.5) * 1.6 * runAmt
+      const cx: f64 = sx - face * (3.2 + runAmt * 2.5) * s + lean * 0.2
+      this.dr.ellipseRot(cx, by - 7.5 * s + capeWag * 0.4, 2.6 * s, 5.6 * s, face * (0.28 + runAmt * 0.35), capeCol, 0.92)
     }
+
+    // Animated alternating legs
+    const legA: f64 = stride * 3.0 * s
+    const legLiftA: f64 = fmax(0.0, stride) * 2.0 * s
+    const legLiftB: f64 = fmax(0.0, -stride) * 2.0 * s
+    this.dr.line(sx - 1.6 * s, by - 4.5 * s, sx - 1.6 * s - legA * face, sy - legLiftB, darkCol, 2.4 * s)
+    this.dr.line(sx + 1.6 * s, by - 4.5 * s, sx + 1.6 * s + legA * face, sy - legLiftA, darkCol, 2.4 * s)
+
+    // Torso (rounded capsule feel with highlight)
+    const tx: f64 = sx + lean * 0.35
+    this.dr.ellipse(tx, by - 8.5 * s, 4.1 * s, 5.6 * s, bodyCol, 1.0)
+    this.dr.ellipse(tx - face * 0.8 * s, by - 9.5 * s, 1.6 * s, 3.2 * s, rasterMix(bodyCol, 0xffffff, 0.25), 0.7)
+
+    // Head + eye
+    const hx: f64 = sx + lean * 0.55
+    const hy: f64 = by - 16.0 * s
+    this.dr.disc(hx, hy, 3.4 * s, 0xf2d6b3, 1.0)
+    this.dr.disc(hx + face * 1.5 * s, hy - 0.3 * s, 0.75 * s, 0x1b1526, 1.0)
+
+    // Class headgear & matching weapons (animated on attack swing)
     const act: i32 = fl >> 5
-    if (act > 0) {
-      const wcol: i32 = act === 3 ? 0xff4dff : act === 2 ? 0xffcf5a : 0xe8e4f4
-      this.dr.line(sx + 3.0 * s, sy - 9.0 * s, sx + 9.0 * s + lean, sy - 19.0 * s, wcol, 2.0)
+    const sw: f64 = swing > 0.05 ? swing : act > 0 ? 0.55 : 0.0
+    const swSin: f64 = sw > 0.0 ? Math.sin(sw * 3.14159) : 0.0
+    const fxCol: i32 = act === 3 ? 0xff4dff : act === 2 ? 0xffcf5a : cls === 1 ? 0xb48eff : cls === 2 ? 0x6ce8a5 : cls === 3 ? 0xfff0a0 : 0xffffff
+
+    if (cls === 1) {
+      // Mage: pointed wizard hat + Arcane Orb Staff (lifts & flares on Arcane Bolt)
+      this.dr.ellipse(hx, hy - 2.6 * s, 4.8 * s, 1.4 * s, 0x5c34a8, 1.0)
+      this.dr.ellipseRot(hx - face * 0.6 * s, hy - 5.6 * s, 2.2 * s, 3.8 * s, -face * 0.2, 0x6f42c1, 1.0)
+      const stX: f64 = tx + face * (4.5 + swSin * 2.5) * s
+      const tipX: f64 = stX + face * (1.5 + swSin * 3.5) * s
+      const tipY: f64 = by - (17.5 + swSin * 3.0) * s
+      this.dr.line(stX, by - 2.0 * s, tipX, tipY, 0x7b5638, 1.6 * s)
+      this.dr.glow(tipX, tipY - 0.5 * s, (4.5 + swSin * 7.5) * s, sw > 0.0 ? fxCol : 0xb48eff, 0.75)
+      this.dr.disc(tipX, tipY - 0.5 * s, (1.6 + swSin * 1.4) * s, 0xebd6ff, 1.0)
+    } else if (cls === 2) {
+      // Ranger: hooded cloak + Recurve Longbow (draws string & nocks arrow on Piercing Shot)
+      this.dr.ellipse(hx - face * 0.4 * s, hy - 2.4 * s, 3.9 * s, 2.2 * s, 0x26734d, 1.0)
+      const bx: f64 = tx + face * (4.4 + swSin * 2.2) * s
+      const byBow: f64 = by - 9.8 * s
+      this.dr.ellipseRot(bx, byBow, 1.4 * s, 5.4 * s, face * 0.16, 0x9c6b3b, 1.0)
+      const pull: f64 = swSin * 3.2 * s
+      this.dr.lineA(bx - face * 0.7 * s, byBow - 4.8 * s, bx - face * (0.7 * s + pull), byBow, 0xe6e0d0, 1.0, 0.9)
+      this.dr.lineA(bx - face * (0.7 * s + pull), byBow, bx - face * 0.7 * s, byBow + 4.8 * s, 0xe6e0d0, 1.0, 0.9)
+      if (sw > 0.0) {
+        this.dr.lineA(bx - face * pull, byBow, bx + face * 7.5 * s, byBow, fxCol, 1.8 * s, 0.95)
+        this.dr.glow(bx + face * 7.5 * s, byBow, 5.0 * s, fxCol, 0.65 * sw)
+      }
+    } else if (cls === 3) {
+      // Cleric: floating golden halo + Radiant Sun Mace (raises skyward on Holy Smite)
+      const haloBob: f64 = Math.sin(this.nowTime / 260.0 + wx) * 0.9 * s
+      this.dr.glowEllipse(hx, hy - 5.5 * s + haloBob, (5.2 + swSin * 4.5) * s, (2.0 + swSin * 1.6) * s, sw > 0.0 ? fxCol : 0xffe478, 0.65)
+      this.dr.ellipse(hx, hy - 5.5 * s + haloBob, 3.6 * s, 1.1 * s, 0xfff0a0, 0.95)
+      const mx: f64 = tx + face * (4.2 + swSin * 1.2) * s
+      const myTop: f64 = by - (14.5 + swSin * 7.5) * s
+      this.dr.line(mx, by - (6.0 + swSin * 4.0) * s, mx + face * 1.4 * s, myTop, 0xd6b060, 1.6 * s)
+      this.dr.glow(mx + face * 1.6 * s, myTop - 0.5 * s, (3.5 + swSin * 7.0) * s, sw > 0.0 ? fxCol : 0xfff0a0, 0.7)
+      this.dr.disc(mx + face * 1.6 * s, myTop - 0.5 * s, (2.1 + swSin * 0.8) * s, 0xfff5c2, 1.0)
+    } else {
+      // Warrior: crested helm + iron shield + Broadsword (wide sweeping Cleave arc)
+      this.dr.ellipse(hx, hy - 2.2 * s, 3.6 * s, 2.0 * s, 0x7a7e8f, 1.0)
+      this.dr.ellipseRot(hx - face * 0.5 * s, hy - 4.6 * s, 1.2 * s, 2.6 * s, -face * 0.25, 0xd9383a, 1.0)
+      // off-hand iron shield
+      this.dr.ellipse(tx - face * 3.9 * s, by - 8.5 * s, 2.1 * s, 3.8 * s, 0x8e96a8, 1.0)
+      this.dr.ellipse(tx - face * 3.9 * s, by - 8.5 * s, 1.1 * s, 2.2 * s, 0xc9302c, 1.0)
+      // main-hand broadsword (always visible; sweeps through wide cleave arc on swing)
+      const swAng: f64 = sw > 0.0 ? (-1.35 + (1.0 - sw) * 2.55) * face : -0.55 * face
+      const sx0: f64 = tx + face * 3.0 * s
+      const sy0: f64 = by - 9.0 * s
+      const sx1: f64 = sx0 + Math.cos(swAng - 1.57) * face * 11.5 * s
+      const sy1: f64 = sy0 + Math.sin(swAng - 1.57) * 11.5 * s
+      const swThick: f64 = sw > 0.0 ? 2.6 : 1.9
+      this.dr.line(sx0, sy0, sx1, sy1, sw > 0.0 ? fxCol : 0xdce2f0, swThick * s)
+      if (sw > 0.0) {
+        // glowing cleave swoosh trail
+        const prevAng: f64 = swAng - 0.55 * face
+        const sxP: f64 = sx0 + Math.cos(prevAng - 1.57) * face * 11.0 * s
+        const syP: f64 = sy0 + Math.sin(prevAng - 1.57) * 11.0 * s
+        const arcThick: f64 = act >= 2 ? 5.5 : 3.5
+        this.dr.lineA(sxP, syP, sx1, sy1, fxCol, arcThick * s, 0.72 * sw)
+        const gr: f64 = act >= 3 ? 11.0 : 6.5
+        this.dr.glow(sx1, sy1, gr * s, fxCol, 0.6 * sw)
+      }
     }
+
+    // Overhead HP bar for hurt allies
     const q: i32 = (fl >> 3) & 3
     if (!isSelf && q < 3) {
-      const bx: f64 = (sx - 7.0 * s)
-      const by: f64 = (sy - 25.0 * s)
-      const bw: f64 = (14.0 * s)
-      this.dr.rect(bx, by, bx + bw, by + 3.0, 0x000000, RASTER_SOLID)
-      this.dr.rect(bx, by, bx + bw * toF64(q + 1) / 4.0, by + 3.0, q === 0 ? 0xe0452b : 0xffb347, RASTER_SOLID)
+      const bx: f64 = sx - 7.0 * s
+      const byBar: f64 = by - 25.0 * s
+      const bw: f64 = 14.0 * s
+      this.dr.rect(bx, byBar, bx + bw, byBar + 3.0, 0x000000, RASTER_SOLID)
+      this.dr.rect(bx, byBar, bx + bw * toF64(q + 1) / 4.0, byBar + 3.0, q === 0 ? 0xe0452b : 0xffb347, RASTER_SOLID)
     }
     if (isSelf) {
-      this.dr.textCenter((sx), (sy - 31.0 * s), 1, this.myName, 0xffffff)
+      this.dr.textCenter(sx, by - 31.0 * s, 1, this.myName, 0xffffff)
+      if (this.nowTime < this.myCastUntil && this.myCastText.length > 0) {
+        const ca: f64 = fmin(1.0, (this.myCastUntil - this.nowTime) / 220.0)
+        this.dr.textCenterA(sx, by - 40.0 * s - (1.0 - ca) * 8.0, 1.0, this.myCastText, fxCol, ca)
+      }
     }
   }
 
@@ -1103,38 +1383,242 @@ class GameState {
     }
     const sx: f64 = this.isoX(this.bossX, this.bossY)
     const sy: f64 = this.isoY(this.bossX, this.bossY)
-    if (sx < -140.0 || sx > toF64(this.vw) + 140.0 || sy < -160.0 || sy > toF64(this.vh) + 120.0) {
+    if (sx < -180.0 || sx > toF64(this.vw) + 180.0 || sy < -240.0 || sy > toF64(this.vh) + 160.0) {
       return
     }
-    const s: f64 = 1.65
+    const s: f64 = 1.7
     const dead: boolean = !this.bossAlive
-    const rage: boolean = (this.bossFlags & 4) !== 0 && !dead
-    const bob: f64 = dead ? 0.0 : Math.sin(this.nowTime / 300.0) * 3.0
-    this.dr.rect((sx - 26.0 * s), (sy - 6.0 * s), (sx + 26.0 * s), (sy + 6.0 * s), 0x06040a, 130)
     if (dead && this.bossOver === 1) {
       return
     }
-    const baseCol: i32 = dead ? 0x4c4855 : rage ? 0xff5a1f : bossColor(this.bossKind)
-    const legCol: i32 = dead ? 0x35323d : rasterMix(baseCol, 0x000000, 0.35)
-    this.dr.rect((sx - 14.0 * s), (sy - 16.0 * s), (sx - 5.0 * s), (sy), legCol, RASTER_SOLID)
-    this.dr.rect((sx + 5.0 * s), (sy - 16.0 * s), (sx + 14.0 * s), (sy), legCol, RASTER_SOLID)
-    this.dr.disc(sx, sy - 34.0 * s + bob, 22.0 * s, baseCol, dead ? 0.6 : 1.0)
-    this.dr.disc(sx, sy - 59.0 * s + bob, 12.0 * s, baseCol, dead ? 0.6 : 1.0)
-    const hornCol: i32 = dead ? 0x33303a : 0xf4ead2
-    this.dr.line(sx - 8.0 * s, sy - 66.0 * s + bob, sx - 20.0 * s, sy - 83.0 * s + bob, hornCol, 4.0)
-    this.dr.line(sx + 8.0 * s, sy - 66.0 * s + bob, sx + 20.0 * s, sy - 83.0 * s + bob, hornCol, 4.0)
+    const phase: i32 = this.bossFlags & 3
+    const rage: boolean = (this.bossFlags & 4) !== 0 && !dead
+
+    // Sky-drop landing offset + death collapse
+    const dropZ: f64 = this.bossDrop > 0.0 ? this.bossDrop * this.bossDrop * 240.0 : 0.0
+    const collapse: f64 = dead ? fmin(1.0, this.bossDeathT) : 0.0
+    const alpha: f64 = dead ? fmax(0.22, 1.0 - collapse * 0.72) : 1.0
+
+    // Pulsing danger aura on the ground
     if (!dead) {
-      const eyeCol: i32 = rage ? 0xffffff : 0xffdd33
-      this.dr.glow(sx - 4.5 * s, sy - 60.0 * s + bob, 7.0 * s, rage ? 0xff3d00 : 0xffdd33, 0.7)
-      this.dr.glow(sx + 4.5 * s, sy - 60.0 * s + bob, 7.0 * s, rage ? 0xff3d00 : 0xffdd33, 0.7)
-      this.dr.disc(sx - 4.5 * s, sy - 60.0 * s + bob, 2.5 * s, eyeCol, 1.0)
-      this.dr.disc(sx + 4.5 * s, sy - 60.0 * s + bob, 2.5 * s, eyeCol, 1.0)
-      const bw: i32 = 100
+      const auraPulse: f64 = 0.5 + 0.5 * Math.sin(this.nowTime / (rage ? 110.0 : phase >= 2 ? 170.0 : 280.0))
+      const auraCol: i32 = rage ? 0xff4500 : phase >= 2 ? 0xff2a55 : bossColor(this.bossKind)
+      const auraR: f64 = (46.0 + auraPulse * 10.0 + toF64(phase) * 6.0) * s
+      this.dr.glowEllipse(sx, sy, auraR * 1.4, auraR * 0.65, auraCol, rage ? 0.42 : 0.24)
+    }
+
+    // Ground shadow (grows as boss lands)
+    const shK: f64 = 1.0 - fmin(0.65, dropZ / 300.0)
+    this.dr.ellipse(sx, sy, 32.0 * s * shK, 13.0 * s * shK, 0x05030a, 0.62)
+
+    // Breathing squash-and-stretch + hit flash recoil
+    const breath: f64 = dead ? 0.0 : Math.sin(this.nowTime / (rage ? 160.0 : 280.0))
+    const bob: f64 = dead ? collapse * 22.0 * s : breath * 3.5 - dropZ
+    const hitSquash: f64 = this.bossHitFlash * 0.14
+    const sqX: f64 = 1.0 + breath * 0.04 + hitSquash + collapse * 0.25
+    const sqY: f64 = 1.0 - breath * 0.04 - hitSquash - collapse * 0.45
+
+    let baseCol: i32 = dead ? 0x4c4855 : rage ? 0xff5a1f : bossColor(this.bossKind)
+    if (this.bossHitFlash > 0.02 && !dead) {
+      baseCol = rasterMix(baseCol, 0xffffff, this.bossHitFlash * 0.7)
+    }
+    const darkCol: i32 = dead ? 0x322f3a : rasterMix(baseCol, 0x000000, 0.4)
+    const hiCol: i32 = dead ? 0x5c5766 : rasterMix(baseCol, 0xffffff, 0.28)
+    const arch: i32 = this.bossKind % 6
+    const by: f64 = sy + bob
+    const armWag: f64 = dead ? 0.0 : Math.sin(this.nowTime / (rage ? 130.0 : 240.0)) * 6.0 * s
+
+    if (arch === 2) {
+      // Giant Mega Crab: scuttling legs, wide shell, snapping dual claws, stalk eyes
+      for (let leg: i32 = 0; leg < 3; leg++) {
+        const ly: f64 = sy - toF64(leg) * 4.5 * s
+        const lw: f64 = dead ? 0.0 : Math.sin(this.nowTime / 140.0 + toF64(leg) * 1.8) * 3.0 * s
+        this.dr.lineA(sx - 18.0 * s, by - 18.0 * s, sx - (32.0 + toF64(leg) * 3.0) * s, ly - lw, darkCol, 3.5 * s, alpha)
+        this.dr.lineA(sx + 18.0 * s, by - 18.0 * s, sx + (32.0 + toF64(leg) * 3.0) * s, ly + lw, darkCol, 3.5 * s, alpha)
+      }
+      this.dr.ellipse(sx, by - 26.0 * s, 28.0 * s * sqX, 18.0 * s * sqY, baseCol, alpha)
+      this.dr.ellipse(sx - 5.0 * s, by - 32.0 * s, 14.0 * s * sqX, 7.0 * s * sqY, hiCol, alpha * 0.7)
+      // snapping pincers
+      this.dr.ellipseRot(sx - 30.0 * s, by - 38.0 * s + armWag, 10.0 * s, 6.5 * s, -0.4, baseCol, alpha)
+      this.dr.ellipseRot(sx + 30.0 * s, by - 38.0 * s - armWag, 10.0 * s, 6.5 * s, 0.4, baseCol, alpha)
+      // eye stalks
+      this.dr.lineA(sx - 9.0 * s, by - 40.0 * s, sx - 12.0 * s, by - 55.0 * s, darkCol, 2.5 * s, alpha)
+      this.dr.lineA(sx + 9.0 * s, by - 40.0 * s, sx + 12.0 * s, by - 55.0 * s, darkCol, 2.5 * s, alpha)
+      if (!dead) {
+        const ec: i32 = rage ? 0xffffff : 0xffdd33
+        this.dr.glow(sx - 12.0 * s, by - 56.0 * s, 7.0 * s, rage ? 0xff3d00 : 0xffdd33, 0.8)
+        this.dr.glow(sx + 12.0 * s, by - 56.0 * s, 7.0 * s, rage ? 0xff3d00 : 0xffdd33, 0.8)
+        this.dr.disc(sx - 12.0 * s, by - 56.0 * s, 3.0 * s, ec, 1.0)
+        this.dr.disc(sx + 12.0 * s, by - 56.0 * s, 3.0 * s, ec, 1.0)
+      }
+    } else if (arch === 1) {
+      // Armored Construct / Load Balancer: geometric body, orbiting shoulder pylons, glowing visor
+      const rot: f64 = this.nowTime / 650.0
+      this.dr.ellipse(sx, by - 36.0 * s, 21.0 * s * sqX, 24.0 * s * sqY, darkCol, alpha)
+      this.dr.ellipse(sx, by - 38.0 * s, 16.0 * s * sqX, 18.0 * s * sqY, baseCol, alpha)
+      // floating shoulder pylons
+      this.dr.ellipse(sx - 28.0 * s, by - 42.0 * s + Math.sin(rot) * 6.0 * s, 7.0 * s, 11.0 * s, hiCol, alpha)
+      this.dr.ellipse(sx + 28.0 * s, by - 42.0 * s - Math.sin(rot) * 6.0 * s, 7.0 * s, 11.0 * s, hiCol, alpha)
+      if (!dead) {
+        const vc: i32 = rage ? 0xff3d00 : 0x55f0ff
+        this.dr.glowEllipse(sx, by - 46.0 * s, 16.0 * s, 6.0 * s, vc, 0.85)
+        this.dr.rect(sx - 11.0 * s, by - 48.0 * s, sx + 11.0 * s, by - 44.0 * s, 0xffffff, RASTER_SOLID)
+        this.dr.glow(sx, by - 28.0 * s, 9.0 * s, vc, 0.65)
+      }
+    } else if (arch === 3) {
+      // Spectral Phantom: floating hooded cloak, orbiting arcane orbs, glowing eyes
+      const floatY: f64 = by - 12.0 * s
+      this.dr.glow(sx, floatY - 36.0 * s, 34.0 * s, baseCol, dead ? 0.1 : 0.35)
+      this.dr.ellipse(sx, floatY - 28.0 * s, 20.0 * s * sqX, 26.0 * s * sqY, darkCol, alpha * 0.85)
+      this.dr.ellipse(sx, floatY - 46.0 * s, 15.0 * s * sqX, 15.0 * s * sqY, baseCol, alpha * 0.92)
+      if (!dead) {
+        for (let k: i32 = 0; k < 3; k++) {
+          const oa: f64 = this.nowTime / 420.0 + toF64(k) * 2.094
+          const ox: f64 = sx + Math.cos(oa) * 32.0 * s
+          const oy: f64 = floatY - 32.0 * s + Math.sin(oa) * 12.0 * s
+          this.dr.glow(ox, oy, 7.0 * s, 0xd98cff, 0.7)
+          this.dr.disc(ox, oy, 3.0 * s, 0xffffff, 0.95)
+        }
+        const ec: i32 = rage ? 0xff3d00 : 0xff66ff
+        this.dr.glow(sx - 5.0 * s, floatY - 48.0 * s, 7.0 * s, ec, 0.9)
+        this.dr.glow(sx + 5.0 * s, floatY - 48.0 * s, 7.0 * s, ec, 0.9)
+        this.dr.disc(sx - 5.0 * s, floatY - 48.0 * s, 2.6 * s, 0xffffff, 1.0)
+        this.dr.disc(sx + 5.0 * s, floatY - 48.0 * s, 2.6 * s, 0xffffff, 1.0)
+      }
+    } else if (arch === 5) {
+      // Void Dragon: flapping wings, horned crest, glowing eyes
+      const flap: f64 = dead ? -14.0 * s : Math.sin(this.nowTime / (rage ? 120.0 : 210.0)) * 16.0 * s
+      this.dr.ellipseRot(sx - 28.0 * s, by - 46.0 * s + flap * 0.5, 19.0 * s, 9.0 * s, -0.35 + flap * 0.015, darkCol, alpha)
+      this.dr.ellipseRot(sx + 28.0 * s, by - 46.0 * s + flap * 0.5, 19.0 * s, 9.0 * s, 0.35 - flap * 0.015, darkCol, alpha)
+      this.dr.ellipse(sx, by - 34.0 * s, 19.0 * s * sqX, 22.0 * s * sqY, baseCol, alpha)
+      this.dr.disc(sx, by - 58.0 * s, 12.5 * s * sqX, hiCol, alpha)
+      this.dr.lineA(sx - 7.0 * s, by - 66.0 * s, sx - 20.0 * s, by - 84.0 * s, 0xf4ead2, 3.5 * s, alpha)
+      this.dr.lineA(sx + 7.0 * s, by - 66.0 * s, sx + 20.0 * s, by - 84.0 * s, 0xf4ead2, 3.5 * s, alpha)
+      if (!dead) {
+        this.dr.glow(sx - 4.5 * s, by - 59.0 * s, 7.0 * s, rage ? 0xff3d00 : 0xffdd33, 0.8)
+        this.dr.glow(sx + 4.5 * s, by - 59.0 * s, 7.0 * s, rage ? 0xff3d00 : 0xffdd33, 0.8)
+        this.dr.disc(sx - 4.5 * s, by - 59.0 * s, 2.5 * s, 0xffffff, 1.0)
+        this.dr.disc(sx + 4.5 * s, by - 59.0 * s, 2.5 * s, 0xffffff, 1.0)
+      }
+    } else {
+      // Horned Demon Overlord (0) & Crystalline Behemoth (4): muscular torso, swinging fists, horns/spires
+      this.dr.ellipse(sx - 10.0 * s, sy - 8.0 * s, 6.0 * s, 10.0 * s, darkCol, alpha)
+      this.dr.ellipse(sx + 10.0 * s, sy - 8.0 * s, 6.0 * s, 10.0 * s, darkCol, alpha)
+      // swinging arms/fists
+      this.dr.ellipseRot(sx - 26.0 * s, by - 32.0 * s + armWag, 8.5 * s, 12.0 * s, 0.25, darkCol, alpha)
+      this.dr.ellipseRot(sx + 26.0 * s, by - 32.0 * s - armWag, 8.5 * s, 12.0 * s, -0.25, darkCol, alpha)
+      this.dr.ellipse(sx, by - 35.0 * s, 23.0 * s * sqX, 22.0 * s * sqY, baseCol, alpha)
+      this.dr.ellipse(sx - 5.0 * s, by - 41.0 * s, 10.0 * s * sqX, 8.0 * s * sqY, hiCol, alpha * 0.65)
+      this.dr.disc(sx, by - 59.0 * s, 12.5 * s * sqX, baseCol, alpha)
+      const hornCol: i32 = dead ? 0x33303a : arch === 4 ? 0x99ffe6 : 0xf4ead2
+      this.dr.lineA(sx - 8.0 * s, by - 66.0 * s, sx - 21.0 * s, by - 84.0 * s, hornCol, 4.2 * s, alpha)
+      this.dr.lineA(sx + 8.0 * s, by - 66.0 * s, sx + 21.0 * s, by - 84.0 * s, hornCol, 4.2 * s, alpha)
+      if (!dead) {
+        const eyeCol: i32 = rage ? 0xffffff : 0xffdd33
+        this.dr.glow(sx, by - 34.0 * s, 10.0 * s, rage ? 0xff3d00 : 0xffa040, 0.5)
+        this.dr.glow(sx - 4.5 * s, by - 60.0 * s, 7.5 * s, rage ? 0xff3d00 : 0xffdd33, 0.8)
+        this.dr.glow(sx + 4.5 * s, by - 60.0 * s, 7.5 * s, rage ? 0xff3d00 : 0xffdd33, 0.8)
+        this.dr.disc(sx - 4.5 * s, by - 60.0 * s, 2.6 * s, eyeCol, 1.0)
+        this.dr.disc(sx + 4.5 * s, by - 60.0 * s, 2.6 * s, eyeCol, 1.0)
+      }
+    }
+
+    if (!dead) {
+      const bw: i32 = 104
       const bx: f64 = sx - toF64(bw / 2)
-      const by: f64 = (sy - 96.0 * s)
-      this.dr.rect(bx - 2.0, by - 2.0, bx + toF64(bw) + 2.0, by + 10.0, 0x000000, RASTER_SOLID)
-      this.dr.rect(bx, by, bx + toF64(bw * this.bossHpPm / 1000), by + 8.0, rage ? 0xff7a00 : 0xe23a4e, RASTER_SOLID)
-      this.dr.textCenter((sx), by - 14, 1, bossName(this.bossKind), 0xffffff)
+      const barY: f64 = by - 96.0 * s
+      this.dr.rect(bx - 2.0, barY - 2.0, bx + toF64(bw) + 2.0, barY + 10.0, 0x000000, RASTER_SOLID)
+      this.dr.rect(bx, barY, bx + toF64(bw * this.bossHpPm / 1000), barY + 8.0, rage ? 0xff7a00 : 0xe23a4e, RASTER_SOLID)
+      this.dr.textCenter(sx, barY - 14.0, 1, bossName(this.bossKind), 0xffffff)
+    }
+  }
+
+  drawProjectiles(): void {
+    for (let i: i32 = 0; i < MAX_PROJ; i++) {
+      if (projActive[i] === 0) {
+        continue
+      }
+      const p: f64 = fmin(1.0, projAge[i] / projDur[i])
+      const x: f64 = projX0[i] + (projX1[i] - projX0[i]) * p
+      const y: f64 = projY0[i] + (projY1[i] - projY0[i]) * p
+      const cls: i32 = projCls[i]
+      const col: i32 = projCol[i]
+      const big: i32 = projBig[i]
+      const sx: f64 = this.isoX(x, y)
+      const sy: f64 = this.isoY(x, y) - 24.0 - Math.sin(p * 3.14159) * (cls === 2 ? 22.0 : 12.0)
+      if (cls === 3) {
+        // Cleric (Holy Smite / Judgment): golden pillar of light + ground halo ring
+        const bx: f64 = this.isoX(projX1[i], projY1[i])
+        const by: f64 = this.isoY(projX1[i], projY1[i]) - 36.0
+        const ba: f64 = (1.0 - p) * 0.92
+        this.dr.lineA(bx, by - 140.0, bx, by + 12.0, col, big >= 2 ? 11.0 : 5.0, ba)
+        this.dr.lineA(bx, by - 140.0, bx, by + 12.0, 0xffffff, big >= 2 ? 4.0 : 2.0, ba)
+        this.dr.glow(bx, by + 6.0, big >= 2 ? 26.0 : 14.0, col, ba)
+      } else if (cls === 0) {
+        // Warrior (Cleave / Execution): wide curved energy slash wave
+        const dx: f64 = projX1[i] - projX0[i]
+        const dy: f64 = projY1[i] - projY0[i]
+        const rot: f64 = Math.atan2((dx + dy) * 0.5, dx - dy)
+        const sz: f64 = big >= 2 ? 15.0 : big >= 1 ? 10.5 : 7.5
+        this.dr.glow(sx, sy, sz * 1.4, col, (1.0 - p * 0.6) * 0.65)
+        this.dr.ellipseRot(sx, sy, sz * 0.35, sz * 1.1, rot, col, 0.95 - p * 0.4)
+        this.dr.ellipseRot(sx, sy, sz * 0.18, sz * 0.85, rot, 0xffffff, 0.9 - p * 0.4)
+      } else if (cls === 2) {
+        // Ranger (Piercing Shot / Starfall Volley): sleek feathered arrow with wind streak
+        const tp: f64 = fmax(0.0, p - 0.24)
+        const tx: f64 = this.isoX(projX0[i] + (projX1[i] - projX0[i]) * tp, projY0[i] + (projY1[i] - projY0[i]) * tp)
+        const ty: f64 = this.isoY(projX0[i] + (projX1[i] - projX0[i]) * tp, projY0[i] + (projY1[i] - projY0[i]) * tp) - 24.0 - Math.sin(tp * 3.14159) * 20.0
+        this.dr.lineA(tx, ty, sx, sy, col, big >= 2 ? 3.2 : 1.9, 0.92)
+        this.dr.disc(sx, sy, big >= 2 ? 2.8 : 1.7, 0xffffff, 1.0)
+      } else {
+        // Mage (Arcane Bolt / Meteor Nova): glowing arcane orb with comet tail
+        const tp: f64 = fmax(0.0, p - 0.22)
+        const tx: f64 = this.isoX(projX0[i] + (projX1[i] - projX0[i]) * tp, projY0[i] + (projY1[i] - projY0[i]) * tp)
+        const ty: f64 = this.isoY(projX0[i] + (projX1[i] - projX0[i]) * tp, projY0[i] + (projY1[i] - projY0[i]) * tp) - 24.0 - Math.sin(tp * 3.14159) * 14.0
+        this.dr.lineA(tx, ty, sx, sy, col, big >= 2 ? 5.0 : 2.8, 0.75)
+        this.dr.glow(sx, sy, big >= 2 ? 15.0 : 8.0, col, 0.88)
+        this.dr.disc(sx, sy, big >= 2 ? 4.4 : 2.5, 0xffffff, 0.98)
+      }
+    }
+  }
+
+  drawParticles(): void {
+    for (let i: i32 = 0; i < MAX_PART; i++) {
+      if (partActive[i] === 0) {
+        continue
+      }
+      const p: f64 = fmin(1.0, partAge[i] / partLife[i])
+      const a: f64 = 1.0 - p
+      const kind: i32 = partKind[i]
+      const col: i32 = partCol[i]
+      if (kind === 2) {
+        // Expanding isometric shockwave ring
+        const r: f64 = partSize[i] * (0.15 + 0.85 * (1.0 - (1.0 - p) * (1.0 - p)))
+        this.drawIsoRingA(partX[i], partY[i], r, col, 3.0 * a + 1.0, a * 0.85)
+      } else {
+        const sx: f64 = this.isoX(partX[i], partY[i])
+        const sy: f64 = this.isoY(partX[i], partY[i]) - partZ[i]
+        const sz: f64 = partSize[i] * (0.4 + 0.6 * a)
+        if (kind === 0) {
+          this.dr.glow(sx, sy, sz * 2.4, col, a * 0.75)
+          this.dr.disc(sx, sy, sz * 0.7, 0xffffff, a * 0.9)
+        } else {
+          this.dr.disc(sx, sy, sz, col, a * 0.78)
+        }
+      }
+    }
+  }
+
+  drawIsoRingA(wx: f64, wy: f64, rad: f64, col: i32, thick: f64, alpha: f64): void {
+    const segs: i32 = 28
+    const cx: f64 = this.isoX(wx, wy)
+    const cy: f64 = this.isoY(wx, wy)
+    const rx: f64 = rad * ISO_K * 1.414
+    const ry: f64 = rad * ISO_K * 0.707
+    for (let i: i32 = 0; i < segs; i++) {
+      const a0: f64 = toF64(i) * 6.2831853 / toF64(segs)
+      const a1: f64 = toF64(i + 1) * 6.2831853 / toF64(segs)
+      this.dr.lineA(cx + Math.cos(a0) * rx, cy + Math.sin(a0) * ry, cx + Math.cos(a1) * rx, cy + Math.sin(a1) * ry, col, thick, alpha)
     }
   }
 
@@ -1190,7 +1674,7 @@ class GameState {
     this.dr.rectI(hx, hy, hx + hw * this.myHp / HP_MAX, hy + 10, this.myHp <= 35 ? 0xe0452b : 0x2bc46e, RASTER_SOLID)
 
     this.dr.textI(14, this.vh - 34, 1, `GLORY ${this.myGlory}  DMG ${this.myFightDmg}  KILLS ${this.myKills}`, 0xffcf5a)
-    this.dr.textI(14, this.vh - 20, 1, `NEAR ${this.entN}  ${this.autoRun ? "[AUTORUN]" : CLIENT_UI[4] !== 0 ? "STICK / RUN / HIT" : "WASD / F / SPACE / ENTER"}`, 0x9a93b5)
+    this.dr.textI(14, this.vh - 20, 1, `${className(this.myCls)} [${classAttackName(this.myCls)}]  NEAR ${this.entN}  ${this.autoRun ? "[AUTORUN]" : CLIENT_UI[4] !== 0 ? "STICK / RUN / HIT" : "WASD / F / SPACE / ENTER"}`, 0x9a93b5)
 
     // Local chat lines (above the HP bar, newest at bottom)
     let cy: i32 = hy - 26
@@ -1286,13 +1770,107 @@ class GameState {
     this.stepInput()
 
     const f: f64 = 1.0 - Math.exp(-dt * 18.0)
+    const prevMyX: f64 = this.myVX
+    const prevMyY: f64 = this.myVY
     this.myVX = this.myVX + (this.myX - this.myVX) * f
     this.myVY = this.myVY + (this.myY - this.myVY) * f
+    const myDx: f64 = (this.myVX - prevMyX) / dt
+    const myDy: f64 = (this.myVY - prevMyY) / dt
+    const mySp: f64 = Math.sqrt(myDx * myDx + myDy * myDy)
+    this.mySpeed = this.mySpeed + (mySp - this.mySpeed) * fmin(1.0, dt * 14.0)
+    if (mySp > 8.0) {
+      this.myWalk = this.myWalk + dt * (5.0 + mySp * 0.085)
+      const isoDx: f64 = myDx - myDy
+      if (isoDx < -4.0) {
+        this.myFace = -1.0
+      } else if (isoDx > 4.0) {
+        this.myFace = 1.0
+      }
+      this.myDustCd = this.myDustCd - dt
+      if (this.myDustCd <= 0.0 && this.myHp > 0) {
+        this.myDustCd = 0.14
+        this.spawnPart(this.myVX + this.nextRand() * 6.0, this.myVY + this.nextRand() * 6.0, 2.0, -myDx * 0.15 + this.nextRand() * 14.0, -myDy * 0.15 + this.nextRand() * 14.0, 14.0, 0.34, 3.0, 0x5d5478, 1)
+      }
+    }
+    if (this.mySwing > 0.0) {
+      this.mySwing = fmax(0.0, this.mySwing - dt * 3.4)
+    }
+
     for (let i: i32 = 0; i < this.entN; i++) {
+      const px: f64 = entVX[i]
+      const py: f64 = entVY[i]
       entVX[i] = entVX[i] + (entX[i] - entVX[i]) * f
       entVY[i] = entVY[i] + (entY[i] - entVY[i]) * f
+      const edx: f64 = (entVX[i] - px) / dt
+      const edy: f64 = (entVY[i] - py) / dt
+      const esp: f64 = Math.sqrt(edx * edx + edy * edy)
+      entSpeed[i] = entSpeed[i] + (esp - entSpeed[i]) * fmin(1.0, dt * 14.0)
+      if (esp > 8.0) {
+        entWalk[i] = entWalk[i] + dt * (5.0 + esp * 0.085)
+        const isoDx: f64 = edx - edy
+        if (isoDx < -4.0) {
+          entFace[i] = -1.0
+        } else if (isoDx > 4.0) {
+          entFace[i] = 1.0
+        }
+      }
       if (entSwing[i] > 0.0) {
-        entSwing[i] = fmax(0.0, entSwing[i] - dt * 3.0)
+        entSwing[i] = fmax(0.0, entSwing[i] - dt * 3.2)
+      }
+    }
+
+    if (this.bossDrop > 0.0) {
+      this.bossDrop = fmax(0.0, this.bossDrop - dt * 2.4)
+    }
+    if (this.bossHitFlash > 0.0) {
+      this.bossHitFlash = fmax(0.0, this.bossHitFlash - dt * 6.5)
+    }
+    if (!this.bossAlive && this.bossDeathT > 0.0 && this.bossDeathT < 1.0) {
+      this.bossDeathT = fmin(1.0, this.bossDeathT + dt * 1.4)
+    }
+    // Ambient arena embers around a live boss
+    if (this.bossId !== toU32(0) && this.bossAlive) {
+      const rage: boolean = (this.bossFlags & 4) !== 0
+      const phase: i32 = this.bossFlags & 3
+      this.emberCd = this.emberCd - dt
+      if (this.emberCd <= 0.0) {
+        this.emberCd = rage ? 0.045 : phase >= 2 ? 0.08 : 0.14
+        const ea: f64 = this.nextRand() * 6.2831853
+        const er: f64 = (this.nextRand() + 0.5) * 240.0
+        const ec: i32 = rage ? 0xff4500 : phase >= 2 ? 0xff6b35 : bossColor(this.bossKind)
+        this.spawnPart(this.bossX + Math.cos(ea) * er, this.bossY + Math.sin(ea) * er, 4.0, this.nextRand() * 20.0, this.nextRand() * 20.0, 48.0 + (this.nextRand() + 0.5) * 40.0, 0.9, 2.4, ec, 0)
+      }
+    }
+
+    // Update projectiles
+    for (let i: i32 = 0; i < MAX_PROJ; i++) {
+      if (projActive[i] !== 0) {
+        projAge[i] = projAge[i] + dt
+        if (projAge[i] >= projDur[i]) {
+          projActive[i] = 0
+          if (projBig[i] >= 1) {
+            this.spawnPart(projX1[i], projY1[i], 38.0, this.nextRand() * 55.0, this.nextRand() * 55.0, 45.0, 0.25, projBig[i] >= 2 ? 4.2 : 2.6, projCol[i], 0)
+          }
+        }
+      }
+    }
+
+    // Update particles
+    for (let i: i32 = 0; i < MAX_PART; i++) {
+      if (partActive[i] !== 0) {
+        partAge[i] = partAge[i] + dt
+        if (partAge[i] >= partLife[i]) {
+          partActive[i] = 0
+          continue
+        }
+        if (partKind[i] !== 2) {
+          partX[i] = partX[i] + partVX[i] * dt
+          partY[i] = partY[i] + partVY[i] * dt
+          partZ[i] = fmax(0.0, partZ[i] + partVZ[i] * dt)
+          if (partKind[i] === 1) {
+            partVZ[i] = partVZ[i] - 180.0 * dt
+          }
+        }
       }
     }
     let targetLean: f64 = 0.0
@@ -1342,6 +1920,30 @@ class GameState {
     if (this.hasRumble) {
       const pulse: f64 = 0.5 + 0.5 * Math.sin(this.nowTime / 120.0)
       this.drawIsoRing(this.rumbleX, this.rumbleY, 60.0 + 30.0 * pulse, 0xff3d00, 3.0)
+      // Glowing ground cracks leading toward the next boss's landing site
+      if (this.joined) {
+        const dx: f64 = this.rumbleX - this.myVX
+        const dy: f64 = this.rumbleY - this.myVY
+        const d: f64 = Math.sqrt(dx * dx + dy * dy)
+        if (d > 80.0) {
+          const ux: f64 = dx / d
+          const uy: f64 = dy / d
+          const px: f64 = -uy
+          const py: f64 = ux
+          let cx0: f64 = this.myVX + ux * 28.0
+          let cy0: f64 = this.myVY + uy * 28.0
+          for (let seg: i32 = 1; seg <= 5; seg++) {
+            const zig: f64 = (seg & 1) === 0 ? 14.0 : -14.0
+            const cx1: f64 = this.myVX + ux * (28.0 + toF64(seg) * 34.0) + px * zig
+            const cy1: f64 = this.myVY + uy * (28.0 + toF64(seg) * 34.0) + py * zig
+            const ca: f64 = (0.35 + 0.45 * pulse) * (1.0 - toF64(seg) * 0.14)
+            this.dr.lineA(this.isoX(cx0, cy0), this.isoY(cx0, cy0), this.isoX(cx1, cy1), this.isoY(cx1, cy1), 0xff4500, 3.0, ca)
+            this.dr.lineA(this.isoX(cx0, cy0), this.isoY(cx0, cy0), this.isoX(cx1, cy1), this.isoY(cx1, cy1), 0xffcf5a, 1.2, ca)
+            cx0 = cx1
+            cy0 = cy1
+          }
+        }
+      }
     }
     this.drawRings()
 
@@ -1376,27 +1978,34 @@ class GameState {
     for (let i: i32 = 0; i < dn; i++) {
       const k: i32 = sortIdx[i]
       if (k === -1) {
-        this.drawPlayer(this.myVX, this.myVY, this.myFlags, 0.0, true)
+        this.drawPlayer(this.myVX, this.myVY, this.myFlags, this.mySwing, this.myFace, this.myWalk, this.mySpeed, true)
       } else if (k === -2) {
         this.drawBoss()
       } else {
-        this.drawPlayer(entVX[k], entVY[k], entFlags[k], entSwing[k], false)
+        this.drawPlayer(entVX[k], entVY[k], entFlags[k], entSwing[k], entFace[k], entWalk[k], entSpeed[k], false)
       }
     }
+
+    this.drawProjectiles()
+    this.drawParticles()
 
     for (let i: i32 = 0; i < MAX_POP; i++) {
       if (popActive[i] === 0) {
         continue
       }
-      const sx: f64 = (this.isoX(popX[i], popY[i]))
-      const sy: f64 = (this.isoY(popX[i], popY[i]))
+      const p: f64 = fmin(1.0, popAge[i] / 1.2)
+      const ease: f64 = 1.0 - (1.0 - p) * (1.0 - p)
+      const fade: f64 = p < 0.7 ? 1.0 : fmax(0.0, (1.0 - p) / 0.3)
+      const popBump: f64 = p < 0.14 ? 0.65 + (p / 0.14) * 0.55 : 1.2 - fmin(0.2, (p - 0.14) * 1.2)
+      const sx: f64 = this.isoX(popX[i], popY[i])
+      const sy: f64 = this.isoY(popX[i], popY[i])
       const d: i32 = popDmg[i]
       const isSelf: boolean = popSelf[i] !== 0
-      const y: f64 = isSelf ? sy - 40.0 - popAge[i] * 40.0 : sy - 105.0 - popAge[i] * 50.0
-      const sc: i32 = isSelf ? 2 : d >= 150 ? 3 : d >= 40 ? 2 : 1
+      const y: f64 = isSelf ? sy - 42.0 - ease * 46.0 : sy - 105.0 - ease * 58.0
+      const baseSc: f64 = isSelf ? 2.0 : d >= 150 ? 2.8 : d >= 40 ? 2.0 : 1.25
       const col: i32 = isSelf ? 0xff3b4e : d >= 150 ? 0xff4dff : d >= 40 ? 0xff9f1a : d >= 5 ? 0xffcf5a : 0xffffff
-      const txt: string = isSelf ? `${d}` : d >= 150 ? `MYTHIC ${d}!` : `${d}`
-      this.dr.textCenter(sx, y, sc, txt, col)
+      const txt: string = isSelf ? `${d}` : d >= 150 ? `MYTHIC ${classCritName(this.myCls)} ${d}!` : d >= 40 ? `${classCritName(this.myCls)} ${d}!` : `${d}`
+      this.dr.textCenterA(sx, y, baseSc * popBump, txt, col, fade)
     }
 
     if (this.joined) {
