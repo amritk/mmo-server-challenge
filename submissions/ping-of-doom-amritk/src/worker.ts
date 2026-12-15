@@ -34,7 +34,8 @@ const K_ACCEPT: i32 = 4
 const K_DATA: i32 = 5
 const K_BYE: i32 = 6
 const DATA_HDR: i32 = 21
-const SEG: i32 = 1400
+/** Exact fit for DATA_HDR (21) + STATE_HDR (9) + 105 * 13 = 1395 bytes: zero padding on STATE segments. */
+const SEG: i32 = 1395
 /**
  * Messages queued per socket before a sendmmsg. Small on purpose: flushing every
  * 64 messages interleaves sends with the view work, which held 24k locally with
@@ -49,7 +50,7 @@ const SEED_SALT: u64 = 0x5eed12349abcdef1
 const FNV_PRIME: u64 = 0x100000001b3
 /** Every fourth bit: shifted left by a phase p, the slots `s % 4 == p` of a 64-slot word. */
 const PHASE_MASK: u64 = 0x1111111111111111
-const REL_MAX: i32 = 1370
+const REL_MAX: i32 = 1368
 const REL_HDR: i32 = 6
 const CHUNK: i32 = REL_HDR + REL_MAX
 /** Segments one GSO send carries at most: 46 x 1400 stays under 64 KB. */
@@ -91,7 +92,7 @@ const RING_HURT_ENRAGED: i32 = 50
 /** A ghost revives this long after falling, or at the next boss if sooner. */
 const GHOST_TICKS: i32 = 300
 /** Players within this distance of a ring's centre are told about it. */
-const RING_SEE: f32 = 700
+const RING_SEE: f32 = 450
 // the low bits of a player's flags: bit 2 ghost, bits 3-4 HP quarter
 const FL_GHOST: i32 = 4
 const LOW32: u64 = 0xffffffff
@@ -1567,7 +1568,7 @@ export class Worker {
   view(l: i32): void {
     const NEAR2: f32 = 2500
     const AOI2: f32 = 22500
-    const KEEP2: f32 = 22801
+    const KEEP2: f32 = 22501
     const self: i32 = this.me * this.cap + l
     const x: f32 = this.px[l]
     const y: f32 = this.py[l]
@@ -1664,10 +1665,10 @@ export class Worker {
         en = en + 1
       }
     }
-    // far ring of the due phase (outside the 3x3 interior, so strictly > 50): within 150 (151 for one in view)
+    // far ring of the due phase (outside the 3x3 interior, so strictly > 50): within 150
     {
-      const r0: i32 = cellOf(y - 151)
-      const r1: i32 = cellOf(y + 151)
+      const r0: i32 = cellOf(y - 150)
+      const r1: i32 = cellOf(y + 150)
       for (let r: i32 = r0; r <= r1; r++) {
         // tighten horizontal column span to the exact circle chord for row `r` (skips empty corner cells)
         let rdy: f32 = 0
@@ -1749,8 +1750,10 @@ export class Worker {
           this.bossSeen[l] = b.id
           this.bossInfoTo(l)
         }
-        uncheckedSet(emit, en, this.bossRec)
-        en = en + 1
+        if (d2 <= NEAR2 || due === 0) {
+          uncheckedSet(emit, en, this.bossRec)
+          en = en + 1
+        }
       } else if (had) {
         uncheckedSet(this.leaves, 0, b.id)
         this.bossSeen[l] = 0
