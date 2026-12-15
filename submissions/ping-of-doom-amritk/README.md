@@ -8,18 +8,24 @@ seeded hotspot: about 30 s of running and about 30 s of fighting before the next
 ([docs/CORE.md](../../docs/CORE.md), [docs/PROTOCOL.md](../../docs/PROTOCOL.md)) on the open map
 and passes `tide-bot --mode check`. Every period's boss lands on the hotspot, and the crowd's USEs
 bring him down or he escapes; the extensions are in [docs/PROTOCOL.md](docs/PROTOCOL.md). The
-browser client in `web/` is plain JavaScript for now (WASD to walk, F to run to the boss, Space or
-click to attack); a Nish wasm client replaces it once Nish can open a WebSocket from wasm.
+browser client is Nish too: [client/main.ts](client/main.ts) is a `nish/gfx` game, built by
+`build.sh` to `web/wasm/` and run by `nish/page/gfx` on WebGPU. Sprites of one atlas made with
+`nish/raster` ([client/draw.ts](client/draw.ts)), input through a `GfxActionMap` (WASD or arrows
+to walk, F to run to the boss, Space or click to attack; a gamepad's left stick, south and north
+buttons; a floating `GfxStick` with HIT and RUN buttons on touch), sounds from `nish/synth` queued
+on a `nish/host/ring`, and the WebSocket through two byte rings in module storage
+([client/socket.ts](client/socket.ts), [web/page-socket.mjs](web/page-socket.mjs)). The earlier
+plain-JavaScript client is `web/classic.html`, for browsers without WebGPU.
 
 - **Language:** [Nish](https://github.com/amritk/nish), a TypeScript-syntax language compiled
-  ahead of time to native code through LLVM. Nish 0.64.0 is pinned in `install.sh`.
+  ahead of time to native code through LLVM. Nish 0.66.0 is pinned in `install.sh` (the client needs its `nish/gfx` input: `GfxActionMap`, `GfxStick`).
 - **Dependencies:** none outside Nish's standard library (`nish:net`, `nish/sync/shm`, `nish/bytes`,
   prefork).
 
 ## Running it
 
 ```bash
-sudo ./install.sh                 # clang-18, Node 22, nish@0.64.0 into /opt/nish
+sudo ./install.sh                 # clang-18, Node 22, nish@0.66.0 into /opt/nish
 ./build.sh                        # -> bin/ping-of-doom
 HOTSPOT_SEED=42 PORT=7000 ./run.sh
 # from the repo root, in another shell:
@@ -183,7 +189,6 @@ The prompts are in `../../../mmo-nish-prompts.md` in the author's workspace, whi
   - Receive: `udpRecvBatch` in `drain`. The sockets are not bound with GRO, so it can be dropped
     in directly. Inputs are small, so it is worth less than the send batching.
   - The game layer: extension opcodes `0xA0–0xFF`.
-  - A real `web/` client through the WebSocket bridge.
 - **Real-NIC testing** needs two machines, e.g. the old contest rig VMs or two c6in.2xlarge.
   Loopback hides the NIC ceiling. Once the PR's CI is green, a maintainer can add the
   `benchmark` label. The official boxes then run the check, the ramp and the hold, and the bot

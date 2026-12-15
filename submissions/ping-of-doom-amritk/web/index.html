@@ -1,8 +1,9 @@
 <!DOCTYPE html>
-<!-- Ping of Doom: the Nish wasm client (client/main.ts, built by build.sh into
-     wasm/). It draws the world and the HUD itself; this page adds the join
-     card, a touch stick and attack button, and the WebSocket (page-socket.mjs).
-     The plain-JS client is classic.html. -->
+<!-- Ping of Doom: the Nish client (client/main.ts, a nish/gfx game built by
+     build.sh into wasm/, run by nish/page/gfx on WebGPU). It draws the world,
+     the HUD and the touch controls itself; this page adds the join card, the
+     WebSocket (page-socket.mjs) and the sounds the module queues. The
+     plain-JS client is classic.html. -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -14,7 +15,7 @@
   * { box-sizing: border-box; }
   html, body { margin: 0; height: 100%; overflow: hidden; background: #000; color: var(--ink); font: 15px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; touch-action: none; user-select: none; -webkit-user-select: none; }
   canvas#game { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; outline: none; }
-  #join { position: fixed; inset: 0; display: grid; place-items: center; background: radial-gradient(circle at 50% 40%, rgba(42, 22, 56, .92), rgba(12, 10, 20, .97) 70%); }
+  #join { position: fixed; inset: 0; display: grid; place-items: center; overflow-y: auto; touch-action: pan-y; background: radial-gradient(circle at 50% 40%, rgba(42, 22, 56, .92), rgba(12, 10, 20, .97) 70%); }
   #join .card { text-align: center; padding: 28px; max-width: 460px; }
   #join h1 { font-size: clamp(40px, 9vw, 72px); margin: 0; font-weight: 900; letter-spacing: .02em; text-shadow: 0 5px 0 #000, 0 0 40px rgba(255, 60, 90, .45); }
   #join h1 span { color: var(--blood); }
@@ -27,18 +28,20 @@
   #join .cls.on { border-color: var(--gold); color: var(--ink); background: #2a1f38; }
   #join .keys { margin-top: 18px; font-size: 13px; color: var(--dim); line-height: 1.9; }
   #join .err { color: var(--blood); min-height: 1.4em; }
+  /* landscape phones: keep the Play button on screen */
+  @media (max-height: 520px) {
+    #join .card { padding: 10px; }
+    #join h1 { font-size: 34px; }
+    #join p, #join .keys { display: none; }
+    #join .classes { margin: 8px 0 10px; }
+  }
   .k { display: inline-block; min-width: 22px; padding: 0 6px; border: 1px solid #5b4a6e; border-radius: 4px; background: #17121f; color: var(--ink); }
-  #stick { position: fixed; width: 120px; height: 120px; margin: -60px 0 0 -60px; border-radius: 50%; border: 2px solid rgba(255, 255, 255, .35); background: rgba(12, 10, 20, .35); display: none; pointer-events: none; }
-  #stick i { position: absolute; left: 50%; top: 50%; width: 48px; height: 48px; margin: -24px 0 0 -24px; border-radius: 50%; background: rgba(255, 207, 90, .7); }
-  #attack { position: fixed; right: 26px; bottom: 150px; width: 84px; height: 84px; border-radius: 50%; border: 3px solid #000; background: radial-gradient(#ff6b6b, #8e1d2c); color: #fff; font: 900 15px system-ui, sans-serif; display: none; touch-action: none; }
   #gone { position: fixed; inset: 0; display: none; place-items: center; background: rgba(0, 0, 0, .7); text-align: center; }
   #gone button { font: inherit; font-weight: 800; padding: 8px 18px; border-radius: 6px; border: 2px solid #000; background: var(--blood); color: #fff; cursor: pointer; }
 </style>
 </head>
 <body>
-<canvas id="game"></canvas>
-<div id="stick"><i></i></div>
-<button id="attack">ATTACK</button>
+<canvas id="game" tabindex="0"></canvas>
 <div id="join">
   <form class="card" id="join-form">
     <h1>Ping of <span>Doom</span></h1>
@@ -51,51 +54,92 @@
     </div>
     <input id="name" maxlength="16" placeholder="your name" autocomplete="off"><button id="play" disabled>Play</button>
     <div class="err" id="err"></div>
-    <div class="keys"><span class="k">W</span><span class="k">A</span><span class="k">S</span><span class="k">D</span> or arrows walk · <span class="k">F</span> run to the boss · <span class="k">Space</span> or click to attack<br>step out of the red rings before they hit</div>
+    <div class="keys"><span class="k">W</span><span class="k">A</span><span class="k">S</span><span class="k">D</span> or arrows walk · <span class="k">F</span> run to the boss · <span class="k">Space</span> or click to attack · gamepads and touch work too<br>step out of the red rings before they hit</div>
   </form>
 </div>
 <div id="gone"><div><h2>Disconnected</h2><p>The server closed the connection.</p><button onclick="location.reload()">Reload</button></div></div>
 <script type="module">
-  import { startGame } from "./nish/page-game.mjs";
+  import { startGfx } from "./nish/page-gfx.mjs";
+  import { ringOver } from "./nish/page.mjs";
   import * as wasmLoader from "./wasm/game.mjs";
   import { attachSocket } from "./page-socket.mjs";
 
   const $ = (id) => document.getElementById(id);
   const canvas = $("game");
-  let socket = null;
   let mod = null;
 
-  // CLIENT_UI words (client/main.ts): 0 wantJoin, 1 nameLen, 2 class, 3 joined,
-  // 4 touchActive, 5 touchDx * 1000, 6 touchDy * 1000, 7 touchAttack.
+  // CLIENT_UI words (client/main.ts): 0 wantJoin, 1 nameLen, 2 class, 3 joined, 4 touch seen, 5 seed.
   const ui = () => mod.views().storage.CLIENT_UI;
+
+  // ---- sounds: made by the module once in start (SND_PCM, SND_INFO), queued by id on SND_Q ----
+  let audio = null;
+  const buffers = [];
+  const unlock = () => {
+    if (audio !== null || mod === null) return;
+    audio = new AudioContext();
+    const st = mod.views().storage;
+    const [n, rate] = [st.SND_INFO[0], st.SND_INFO[1]];
+    for (let i = 0; i < n; i++) {
+      const at = st.SND_INFO[2 + 2 * i], len = st.SND_INFO[3 + 2 * i];
+      const b = audio.createBuffer(1, len, rate);
+      b.copyToChannel(st.SND_PCM.slice(at, at + len), 0);
+      buffers.push(b);
+    }
+  };
+  addEventListener("pointerdown", unlock, { capture: true });
+  addEventListener("keydown", unlock, { capture: true });
+  let sounds = null;
+  const playQueued = () => {
+    while (sounds.size() > 0) {
+      const b = buffers[sounds.shift()];
+      if (audio === null || !b) continue;
+      const src = audio.createBufferSource();
+      src.buffer = b;
+      src.connect(audio.destination);
+      src.start();
+    }
+  };
 
   // The socket is pumped around each step: what arrived goes into SOCKET_IN
   // before step reads it, and what step queued in SOCKET_OUT is sent after.
   const loader = {
     async load(source, imports) {
       mod = await wasmLoader.load(source, imports);
-      socket = attachSocket(mod, { onClose: () => { $("gone").style.display = "grid"; } });
+      const st = mod.views().storage;
+      st.CLIENT_UI[5] = 1 + Math.floor(Math.random() * 0x7ffffff0);
+      const cssHeight = () => { mod.views().storage.CLIENT_UI[6] = Math.round(canvas.getBoundingClientRect().height || innerHeight); };
+      cssHeight();
+      addEventListener("resize", cssHeight);
+      const socket = attachSocket(mod, { onClose: () => { $("gone").style.display = "grid"; } });
+      sounds = ringOver(mod.memory, mod.layout.SND_Q);
       const step = mod.step.bind(mod);
       return Object.create(mod, {
-        step: { value: (nowMs) => { socket.beforeStep(); step(nowMs); socket.afterStep(); } },
+        step: { value: () => {
+          socket.beforeStep();
+          step();
+          socket.afterStep();
+          if (sounds.size() > 0) playQueued();
+        } },
       });
     },
   };
 
-  const keys = ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", " ", "Enter", "w", "a", "s", "d", "f"];
-  const prefer = new URLSearchParams(location.search).get("renderer") ?? undefined;
   try {
-    globalThis.game = await startGame(canvas, "./wasm/game.wasm", {
-      loader, keys, prefer, touch: false,
-      onFallback: (from, to, reason) => console.warn(`${from} -> ${to}: ${reason}`),
+    globalThis.game = await startGfx(canvas, "./wasm/game.wasm", {
+      loader,
       onError: (e) => { console.error(e); $("gone").style.display = "grid"; },
     });
     $("play").disabled = false;
   } catch (e) {
     console.error(e);
-    $("err").textContent = "This browser could not start the game.";
+    $("err").textContent = e?.code === "no-adapter"
+      ? "This browser has no WebGPU. Try the classic client."
+      : "This browser could not start the game.";
+    const a = document.createElement("a");
+    a.href = "classic.html"; a.textContent = "Open the classic client";
+    a.style.color = "var(--gold)";
+    $("err").after(a);
   }
-  const gameCanvas = () => globalThis.game?.presenter.canvas ?? canvas;
 
   // ---- join card ----
   let cls = 0;
@@ -120,50 +164,9 @@
     u[2] = cls;
     u[0] = 1;
     $("join").style.display = "none";
-    gameCanvas().focus({ preventScroll: true });
-    if (matchMedia("(pointer: coarse)").matches) $("attack").style.display = "block";
+    unlock();
+    canvas.focus({ preventScroll: true });
   };
-
-  // ---- touch: a stick wherever the left half is touched, and the attack button ----
-  const stick = $("stick");
-  let stickId = null, sx = 0, sy = 0;
-  const setStick = (dx, dy, on) => {
-    if (!mod) return;
-    const u = ui();
-    u[4] = on ? 1 : 0;
-    u[5] = Math.round(dx * 1000);
-    u[6] = Math.round(dy * 1000);
-  };
-  document.addEventListener("pointerdown", (e) => {
-    if (e.pointerType !== "touch" || stickId !== null || e.clientX > innerWidth / 2 || $("join").style.display !== "none") return;
-    stickId = e.pointerId; sx = e.clientX; sy = e.clientY;
-    stick.style.left = `${sx}px`; stick.style.top = `${sy}px`; stick.style.display = "block";
-    stick.firstElementChild.style.transform = "";
-    setStick(0, 0, true);
-  });
-  document.addEventListener("pointermove", (e) => {
-    if (e.pointerId !== stickId) return;
-    let dx = e.clientX - sx, dy = e.clientY - sy;
-    const d = Math.hypot(dx, dy), max = 48;
-    if (d > max) { dx = dx / d * max; dy = dy / d * max; }
-    stick.firstElementChild.style.transform = `translate(${dx}px, ${dy}px)`;
-    // a dead zone, then the stick's direction at full speed
-    if (d < 10) setStick(0, 0, true);
-    else setStick(dx / Math.hypot(dx, dy), dy / Math.hypot(dx, dy), true);
-  });
-  const endStick = (e) => {
-    if (e.pointerId !== stickId) return;
-    stickId = null;
-    stick.style.display = "none";
-    setStick(0, 0, false);
-  };
-  document.addEventListener("pointerup", endStick);
-  document.addEventListener("pointercancel", endStick);
-  $("attack").addEventListener("pointerdown", (e) => {
-    e.preventDefault();
-    e.stopPropagation();
-    if (mod) ui()[7] = 1;
-  });
 </script>
 </body>
 </html>
