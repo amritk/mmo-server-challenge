@@ -129,8 +129,10 @@ export class Config {
   sockBuf: i32 = 16777216
 }
 
+const INV_CELL: f32 = 0.02
+
 const cellOf = (v: f32): i32 => {
-  let c: i32 = toI32(v / toF32(CELL))
+  let c: i32 = toI32(v * INV_CELL)
   if (c < 0) {
     c = 0
   }
@@ -239,6 +241,7 @@ export class Worker {
 
   // the grid
   bstart: i32[]
+  gcell: i32[]
   gx: f32[]
   gy: f32[]
   gslot: i32[]
@@ -260,10 +263,10 @@ export class Worker {
   ob: i32
   /** Per socket: queued messages, and each one's offset, length, address offset and segment size. */
   bN: i32[]
-  bOff: i32[]
-  bLen: i32[]
-  bAddr: i32[]
-  bSeg: i32[]
+  bOff: i32[][]
+  bLen: i32[][]
+  bAddr: i32[][]
+  bSeg: i32[][]
   sOff: i32[]
   sLen: i32[]
   sAddr: i32[]
@@ -388,6 +391,7 @@ export class Worker {
     this.nameIn = new Array<u8>(NAME_REC)
 
     this.bstart = new Array<i32>(BUCKETS + 1)
+    this.gcell = new Array<i32>(gs)
     this.gx = new Array<f32>(gs)
     this.gy = new Array<f32>(gs)
     this.gslot = new Array<i32>(gs)
@@ -415,7 +419,7 @@ export class Worker {
     this.wpo = toI32(gs / 64)
     this.vis = new Array<u64>(cap * this.wpo)
     this.spo = toI32((this.wpo + 63) / 64)
-    this.vsum = new Array<u64>(cap * this.spo)
+    this.vsum = new Array<u64>(4 * cap * this.spo)
     this.seen = new Array<u64>(this.wpo)
     this.emit = new Array<i32>(gs + 1)
     this.leaves = new Array<u32>(gs + 1)
@@ -423,10 +427,16 @@ export class Worker {
     this.zeros = new Array<u8>(SEG)
     this.ob = 0
     this.bN = new Array<i32>(16)
-    this.bOff = new Array<i32>(16 * BATCH)
-    this.bLen = new Array<i32>(16 * BATCH)
-    this.bAddr = new Array<i32>(16 * BATCH)
-    this.bSeg = new Array<i32>(16 * BATCH)
+    this.bOff = []
+    this.bLen = []
+    this.bAddr = []
+    this.bSeg = []
+    for (let k: i32 = 0; k < 16; k++) {
+      this.bOff.push(new Array<i32>(BATCH))
+      this.bLen.push(new Array<i32>(BATCH))
+      this.bAddr.push(new Array<i32>(BATCH))
+      this.bSeg.push(new Array<i32>(BATCH))
+    }
     this.sOff = new Array<i32>(BATCH)
     this.sLen = new Array<i32>(BATCH)
     this.sAddr = new Array<i32>(BATCH)
@@ -631,8 +641,9 @@ export class Worker {
     for (let i: i32 = 0; i < this.wpo; i++) {
       this.vis[base + i] = 0
     }
-    for (let i: i32 = 0; i < this.spo; i++) {
-      this.vsum[l * this.spo + i] = 0
+    const sb0: i32 = l * 4 * this.spo
+    for (let i: i32 = 0; i < 4 * this.spo; i++) {
+      this.vsum[sb0 + i] = 0
     }
     return l
   }
@@ -1300,6 +1311,7 @@ export class Worker {
         this.wy[g] = y
         this.wfl[g] = this.posIn[o + 12]
         const b: i32 = ((g & 3) * GRID + cellOf(y)) * GRID + cellOf(x)
+        uncheckedSet(this.gcell, g, b)
         uncheckedSet(st, b + 1, uncheckedGet(st, b + 1) + 1)
         if (this.nameCacheId[g] !== id) {
           this.region.read(this.lay.name(g), this.nameCache, g * NAME_REC, NAME_REC)
@@ -1326,7 +1338,7 @@ export class Worker {
         }
         const x: f32 = this.wx[g]
         const y: f32 = this.wy[g]
-        const b: i32 = ((g & 3) * GRID + cellOf(y)) * GRID + cellOf(x)
+        const b: i32 = uncheckedGet(this.gcell, g)
         const at: i32 = uncheckedGet(st, b + 1) - 1
         uncheckedSet(st, b + 1, at)
         uncheckedSet(gxa, at, x)
@@ -1574,7 +1586,7 @@ export class Worker {
     const y: f32 = this.py[l]
     const due: i32 = this.tick & 3
     const base: i32 = l * this.wpo
-    const sbase: i32 = l * this.spo
+    const sbaseDue: i32 = (l * 4 + due) * this.spo
     const st: i32[] = this.bstart
     const gxa: f32[] = this.gx
     const gya: f32[] = this.gy
@@ -1630,7 +1642,7 @@ export class Worker {
           const word: u64 = uncheckedGet(vis, wi)
           if ((word & bit) === toU64(0)) {
             uncheckedSet(vis, wi, word | bit)
-            const si: i32 = sbase + (g >> 12)
+            const si: i32 = (l * 4 + ph) * this.spo + (g >> 12)
             uncheckedSet(vsum, si, uncheckedGet(vsum, si) | (toU64(1) << toU64((g >> 6) & 63)))
             this.infoTo(l, g)
           }
@@ -1656,7 +1668,7 @@ export class Worker {
         const word: u64 = uncheckedGet(vis, wi)
         if ((word & bit) === toU64(0)) {
           uncheckedSet(vis, wi, word | bit)
-          const si: i32 = sbase + (g >> 12)
+          const si: i32 = sbaseDue + (g >> 12)
           uncheckedSet(vsum, si, uncheckedGet(vsum, si) | (toU64(1) << toU64(widx & 63)))
           this.infoTo(l, g)
         }
@@ -1720,7 +1732,7 @@ export class Worker {
                 continue
               }
               uncheckedSet(vis, wi, word | bit)
-              const si: i32 = sbase + (g >> 12)
+              const si: i32 = sbaseDue + (g >> 12)
               uncheckedSet(vsum, si, uncheckedGet(vsum, si) | (toU64(1) << toU64(widx & 63)))
               this.infoTo(l, g)
             }
@@ -1767,7 +1779,7 @@ export class Worker {
     const leaves: u32[] = this.leaves
     const mask: u64 = PHASE_MASK << toU64(due)
     for (let si: i32 = 0; si < this.spo; si++) {
-      let sw: u64 = uncheckedGet(vsum, sbase + si)
+      let sw: u64 = uncheckedGet(vsum, sbaseDue + si)
       let swNew: u64 = sw
       while (sw !== toU64(0)) {
         const sb: i32 = Math.ctz64(sw)
@@ -1778,7 +1790,7 @@ export class Worker {
         if (left !== toU64(0)) {
           const wv: u64 = wv0 & ~left
           uncheckedSet(vis, base + i, wv)
-          if (wv === toU64(0)) {
+          if ((wv & mask) === toU64(0)) {
             swNew = swNew & ~(toU64(1) << toU64(sb))
           }
           let w: u64 = left
@@ -1790,7 +1802,7 @@ export class Worker {
           }
         }
       }
-      uncheckedSet(vsum, sbase + si, swNew)
+      uncheckedSet(vsum, sbaseDue + si, swNew)
     }
     this.leavesN = ln
     // LEAVE frames, at most 300 ids each
@@ -1925,6 +1937,11 @@ export class Worker {
     if (this.bN[k] + toI32(nseg / GSO_MAX) + 1 > BATCH) {
       this.flush(k)
     }
+    const bOff: i32[] = this.bOff[k]
+    const bLen: i32[] = this.bLen[k]
+    const bAddr: i32[] = this.bAddr[k]
+    const bSeg: i32[] = this.bSeg[k]
+    let bn: i32 = this.bN[k]
     const at: i32 = l * 18
     let s0: i32 = 0
     while (s0 < nseg) {
@@ -1934,14 +1951,14 @@ export class Worker {
       }
       const from: i32 = b + s0 * SEG
       const to: i32 = s0 + n === nseg ? o : b + (s0 + n) * SEG
-      const m: i32 = k * BATCH + this.bN[k]
-      this.bOff[m] = from
-      this.bLen[m] = to - from
-      this.bAddr[m] = at
-      this.bSeg[m] = n > 1 ? SEG : 0
-      this.bN[k] = this.bN[k] + 1
+      uncheckedSet(bOff, bn, from)
+      uncheckedSet(bLen, bn, to - from)
+      uncheckedSet(bAddr, bn, at)
+      uncheckedSet(bSeg, bn, n > 1 ? SEG : 0)
+      bn = bn + 1
       s0 = s0 + n
     }
+    this.bN[k] = bn
     this.ob = b + nseg * SEG
     this.sentBytes = this.sentBytes + toI64(o - b)
     this.sentDgrams = this.sentDgrams + toI64(nseg)
@@ -1978,21 +1995,23 @@ export class Worker {
     if (n === 0) {
       return
     }
-    const base: i32 = k * BATCH
+    const bOff: i32[] = this.bOff[k]
+    const bLen: i32[] = this.bLen[k]
+    const bAddr: i32[] = this.bAddr[k]
+    const bSeg: i32[] = this.bSeg[k]
     let i: i32 = 0
     while (i < n) {
-      // the batch arrays are read from slot `base + i`: copy down so the call starts at 0
-      if (i > 0 || base > 0) {
+      if (i > 0) {
         for (let j: i32 = 0; j < n - i; j++) {
-          this.sOff[j] = this.bOff[base + i + j]
-          this.sLen[j] = this.bLen[base + i + j]
-          this.sAddr[j] = this.bAddr[base + i + j]
-          this.sSeg[j] = this.bSeg[base + i + j]
+          this.sOff[j] = bOff[i + j]
+          this.sLen[j] = bLen[i + j]
+          this.sAddr[j] = bAddr[i + j]
+          this.sSeg[j] = bSeg[i + j]
         }
         const r: Result<i32, i32> = udpSendBatch(this.fds[k], this.out, this.sOff, this.sLen, this.addr, this.sAddr, this.sSeg, n - i)
         i = i + (r.ok ? (r.value > 0 ? r.value : 1) : 1)
       } else {
-        const r: Result<i32, i32> = udpSendBatch(this.fds[k], this.out, this.bOff, this.bLen, this.addr, this.bAddr, this.bSeg, n)
+        const r: Result<i32, i32> = udpSendBatch(this.fds[k], this.out, bOff, bLen, this.addr, bAddr, bSeg, n)
         i = i + (r.ok ? (r.value > 0 ? r.value : 1) : 1)
       }
     }
