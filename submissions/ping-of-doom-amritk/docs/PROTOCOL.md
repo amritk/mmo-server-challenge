@@ -21,7 +21,7 @@ Each 60 s hotspot period (`[1200k, 1200(k+1))`) has one boss, standing on the ho
 | 0–1 | class: 0 Warrior, 1 Mage, 2 Ranger, 3 Cleric | phase: 0 above 2/3 HP, 1 above 1/3, 2 below, 3 dead |
 | 2 | ghost: at 0 HP, deals no damage | enraged (period tick ≥ 1,140) |
 | 3–4 | HP quarter, 0–3 (100 HP is 3) | HP quarter, 0–3 |
-| 5–7 | action for 10 ticks after a USE: 1 attack, 2 crit (rare, epic), 3 mega-crit (legendary, mythic) | 0 |
+| 5–7 | action pose: 1 attack, 2 crit (rare/epic/skill 2), 3 mega-crit (legendary/mythic/skill 4), 4 jump (Spacebar / dash) | 0 |
 
 ## Server to client
 
@@ -35,6 +35,8 @@ Each 60 s hotspot period (`[1200k, 1200(k+1))`) has one boss, standing on the ho
 | `0xA5` | `RUMBLE` | reliable | `u8 nextKind, f32 x, f32 y, u32 landTick` | everyone at period tick 1,000: where the next boss lands |
 | `0xA6` | `ME` | reliable | `u8 hp, u16 ring (0 for a revive), u32 reviveTick (0 alive)` | to you, when your HP changes |
 | `0xA8` | `CHAT` | reliable | `u32 fromId, u8 nameLen, name, u8 textLen, text` | to players within 150 units of the speaker (including the speaker) |
+| `0xA9` | `WAVE` | reliable | `u16 waveNo, f32 x, f32 y, u32 startTick, f32 speed` | every 8 s (160 ticks) while boss is alive, to players within 700 units; expanding Stadium Wave shockwave ring |
+| `0xAA` | `BUFF` | reliable | `u8 stacks (0–5), u32 untilTick` | on boss kill (stacks +1 up to 5, refreshes 5-min Slayer buff: +15% boss DMG per stack) or death (resets to 0) |
 
 ## Client to server
 
@@ -42,6 +44,8 @@ Each 60 s hotspot period (`[1200k, 1200(k+1))`) has one boss, standing on the ho
 |---|---|---|---|---|
 | `0xA8` | `CHAT` | reliable | `u8 len, text` (1–120 printable bytes, trimmed) | at most once per 40 ticks (2 s); rejected with `REJECT` if invalid or rate-limited |
 | `0xB0` | `CLASS` | reliable | `u8 class` (`0` Warrior, `1` Mage, `2` Ranger, `3` Cleric; masked `& 3`) | after `WELCOME`, whenever the player picks a class |
+| `0xB2` | `JUMP` | reliable | *(empty)* | Spacebar leap: airborne for 11 ticks (0.55 s, 16-tick CD), dodges `WAVE` shockwave rings |
+| `0xB3` | `SKILL` | reliable | `u8 slot` (`2` heavy burst 4 s CD, `3` Hades dash + brief wave invuln 5 s CD, `4` class ultimate 10 s CD) | class skills on keys `2`–`4` (`1` / click sends core `USE`) |
 
 ## Damage
 
