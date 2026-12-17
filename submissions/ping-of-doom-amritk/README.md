@@ -6,15 +6,18 @@ seeded hotspot: about 30 s of running and about 30 s of fighting before the next
 
 **Status: playable.** The server (formerly the working title Starfall) speaks the core contract
 ([docs/CORE.md](../../docs/CORE.md), [docs/PROTOCOL.md](../../docs/PROTOCOL.md)) on the open map
-and passes `tide-bot --mode check`. Every period's boss lands on the hotspot, and the crowd's USEs
-bring him down or he escapes; the extensions are in [docs/PROTOCOL.md](docs/PROTOCOL.md). The
+and passes `tide-bot --mode check`. Every period's boss lands on the hotspot, fires red ground rings
+and an 8-second expanding **Stadium Wave** shockwave ring (`X_WAVE`) to leap over, and grants every
+attacker a 5-minute stacking **Slayer** damage buff (`X_BUFF`, up to `x5` / `+75%`, resets on death)
+when defeated; the extensions are in [docs/PROTOCOL.md](docs/PROTOCOL.md). The
 browser client is Nish too: [client/main.ts](client/main.ts) is a `nish/gfx` game, built by
-`build.sh` to `web/wasm/` and run by `nish/page/gfx` on WebGPU. Sprites of one atlas made with
-`nish/raster` ([client/draw.ts](client/draw.ts)), input through a `GfxActionMap` (WASD or arrows
-to walk, F to run to the boss, Space or click to attack, Enter to chat locally; a gamepad's left stick, south and north
-buttons; a floating `GfxStick` with HIT and RUN buttons on touch), sounds from `nish/synth` played
-through `nish/gfx/audio`, and the WebSocket through `nish/host/socket`, which `nish/page/gfx`
-pumps. The earlier
+`build.sh` to `web/wasm/` and run by `nish/page/gfx` on WebGPU. It renders a 3-biome continent
+(Volcanic Caldera, Emerald Plains, Twilight Voidwood) with 4 hero classes and 4 raid bosses from
+`web/world-atlas.png` and `web/sprites-atlas.png`, Hades 2-style client-predicted movement, and input
+through a `GfxActionMap` (WASD/arrows to move, `1`–`4` or click for class skills & dash, `Space` to
+jump over shockwaves, `F` to rush the boss, `Enter` to chat locally; gamepad and touch `GfxStick`
+supported), sounds from `nish/synth` played through `nish/gfx/audio`, and the WebSocket through
+`nish/host/socket`, which `nish/page/gfx` pumps. The earlier
 plain-JavaScript client is `web/classic.html`, for browsers without WebGPU.
 
 - **Language:** [Nish](https://github.com/amritk/nish), a TypeScript-syntax language compiled
