@@ -40,6 +40,16 @@ export const EV_RUMBLE: i32 = 8
 export const EV_RING: i32 = 16
 /** A ring resolves this tick: the slots whose `ringAt` is this tick. */
 export const EV_RESOLVE: i32 = 32
+/** An expanding Stadium Wave shockwave ring launches this tick (jump over it!). */
+export const EV_WAVE: i32 = 64
+
+export const WAVE_EVERY: i32 = 160 // every 8 seconds
+export const WAVE_SPEED: f32 = 6.5 // units per tick (130 u/s)
+export const WAVE_MAX_R: f32 = 260
+export const WAVE_THICK: f32 = 14
+export const WAVE_HURT: i32 = 18
+export const BUFF_TICKS: i32 = 6000 // 5 minutes at 20 Hz
+export const BUFF_MAX: i32 = 5
 
 export const RING_MAX: i32 = 8
 /** Ticks from a ring's warning to its hit: 2 s, room to walk 200 units. */
@@ -83,6 +93,11 @@ export class Boss {
   ringLast: i32 = 0
   /** The slot of the ring drawn this tick, or -1. */
   ringNew: i32 = -1
+  /** Expanding Stadium Wave shockwave ring state (zero extra entities). */
+  waveSeq: i32 = 0
+  waveStart: i32 = 0
+  waveX: f32 = 0
+  waveY: f32 = 0
   flags: u8 = 0
 
   constructor(seed: u64) {
@@ -163,8 +178,16 @@ export class Boss {
         ev = ev | EV_KILL
       } else {
         ev = ev | this.rings(tick, pt)
+        if (pt >= WAVE_EVERY && pt % WAVE_EVERY === 0 && pt + 50 < HOT_EVERY) {
+          this.waveSeq = this.waveSeq + 1
+          this.waveStart = tick
+          this.waveX = this.x
+          this.waveY = this.y
+          ev = ev | EV_WAVE
+        }
         if (pt === HOT_EVERY - 1) {
           this.clearRings()
+          this.waveStart = 0
           ev = ev | EV_ESCAPE
         }
       }

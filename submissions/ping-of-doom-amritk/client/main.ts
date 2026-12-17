@@ -23,6 +23,8 @@ const C_HELLO: i32 = 0x01
 const C_MOVE: i32 = 0x02
 const C_USE: i32 = 0x03
 const C_CLASS: i32 = 0xb0
+const C_JUMP: i32 = 0xb2
+const C_SKILL: i32 = 0xb3
 
 const S_WELCOME: i32 = 0x81
 const S_STATE: i32 = 0x82
@@ -40,6 +42,8 @@ const X_BOSS_END: i32 = 0xa4
 const X_RUMBLE: i32 = 0xa5
 const X_ME: i32 = 0xa6
 const X_CHAT: i32 = 0xa8
+const X_WAVE: i32 = 0xa9
+const X_BUFF: i32 = 0xaa
 
 const BOSS_BASE: u32 = 0xffff0000
 const HP_MAX: i32 = 100
@@ -141,6 +145,8 @@ const SND_CRIT: i32 = 1
 const SND_ROAR: i32 = 2
 const SND_HURT: i32 = 3
 const SND_WIN: i32 = 4
+const SND_JUMP: i32 = 5
+const SND_DASH: i32 = 6
 
 // Module storage the page reads and writes (web/index.html):
 // PLAYER_NAME: the join card's name, 32 bytes packed 4 to a word.
@@ -330,6 +336,46 @@ const classCritName = (cls: i32): string => {
   return "EXECUTION"
 }
 
+const classSkillName = (cls: i32, slot: i32): string => {
+  if (slot === 2) {
+    if (cls === 1) {
+      return "FROST NOVA"
+    }
+    if (cls === 2) {
+      return "MULTI-SHOT"
+    }
+    if (cls === 3) {
+      return "CONSECRATE"
+    }
+    return "WHIRLWIND"
+  }
+  if (slot === 3) {
+    if (cls === 1) {
+      return "BLINK STEP"
+    }
+    if (cls === 2) {
+      return "SHADOW ROLL"
+    }
+    if (cls === 3) {
+      return "AEGIS DASH"
+    }
+    return "HEROIC DASH"
+  }
+  if (slot === 4) {
+    if (cls === 1) {
+      return "CATACLYSM"
+    }
+    if (cls === 2) {
+      return "PHOENIX RAIN"
+    }
+    if (cls === 3) {
+      return "DIVINE WRATH"
+    }
+    return "TITAN BREAKER"
+  }
+  return classAttackName(cls)
+}
+
 const bossColor = (kind: i32): i32 => {
   const k: i32 = kind % 6
   if (k === 0) {
@@ -388,6 +434,25 @@ class GameState {
   curDx: f64 = 0.0
   curDy: f64 = 0.0
   lastUseMs: f64 = -10000.0
+  lastSkill2Ms: f64 = -10000.0
+  lastSkill3Ms: f64 = -10000.0
+  lastSkill4Ms: f64 = -10000.0
+  lastJumpMs: f64 = -10000.0
+  myJumpT: f64 = 0.0
+  myVelX: f64 = 0.0
+  myVelY: f64 = 0.0
+  myDashT: f64 = 0.0
+  myDashX: f64 = 0.0
+  myDashY: f64 = 0.0
+  waveSeq: i32 = 0
+  waveX: f64 = 5000.0
+  waveY: f64 = 5000.0
+  waveStart: i32 = 0
+  waveSpeed: f64 = 6.5
+  waveDodgedSeq: i32 = 0
+  dodgeUntil: f64 = 0.0
+  buffStacks: i32 = 0
+  buffUntil: i32 = 0
   mySwing: f64 = 0.0
   myCastText: string = ""
   myCastUntil: f64 = 0.0
@@ -481,7 +546,7 @@ class GameState {
     m.bindKey(this.aMove, KEY_CHAR, 100, 1.0, 0.0)
     m.bindPadStick(this.aMove, -1, GFX_AXIS_LEFT_X, GFX_AXIS_LEFT_Y, 0.2)
     m.bindStick(this.aMove, this.stick)
-    m.bindKey(this.aAttack, KEY_SPACE, 0, 0.0, 0.0)
+    m.bindKey(this.aAttack, KEY_CHAR, 49, 0.0, 0.0)
     m.bindMouse(this.aAttack, MOUSE_LEFT, 0.0, 0.0)
     m.bindPadButton(this.aAttack, -1, GFX_PAD_SOUTH, 0.0, 0.0)
     m.bindKey(this.aRun, KEY_CHAR, 102, 0.0, 0.0)
@@ -615,6 +680,81 @@ class GameState {
       }
     }
     playSound(SND_SWING)
+  }
+
+  sendJump(): void {
+    if (!this.joined || this.myHp <= 0 || this.nowTime - this.lastJumpMs < 800.0) {
+      return
+    }
+    this.lastJumpMs = this.nowTime
+    this.myJumpT = 0.55
+    putU16(txBuf, 0, 1)
+    setB(txBuf, 2, C_JUMP)
+    socketSend(txBuf, 0, 3)
+    this.spawnBurst(this.myVX, this.myVY, 2.0, 7, 55.0, 0x9aa4c8, 1, 2.8)
+    playSound(SND_JUMP)
+  }
+
+  sendSkill(slot: i32): void {
+    if (!this.joined || this.myHp <= 0 || slot < 2 || slot > 4) {
+      return
+    }
+    const cdMs: f64 = slot === 2 ? 4000.0 : slot === 3 ? 5000.0 : 10000.0
+    const lastMs: f64 = slot === 2 ? this.lastSkill2Ms : slot === 3 ? this.lastSkill3Ms : this.lastSkill4Ms
+    if (this.nowTime - lastMs < cdMs) {
+      return
+    }
+    if (slot === 2) {
+      this.lastSkill2Ms = this.nowTime
+    } else if (slot === 3) {
+      this.lastSkill3Ms = this.nowTime
+    } else {
+      this.lastSkill4Ms = this.nowTime
+    }
+    putU16(txBuf, 0, 2)
+    setB(txBuf, 2, C_SKILL)
+    setB(txBuf, 3, slot)
+    socketSend(txBuf, 0, 4)
+    this.mySwing = 1.0
+    this.myCastText = `${classSkillName(this.myCls, slot)}!`
+    this.myCastUntil = this.nowTime + 750.0
+    const col: i32 = classColor(this.myCls)
+    if (slot === 3) {
+      // Hades-style snappy Dash + brief wave invulnerability hop
+      let ddx: f64 = this.curDx
+      let ddy: f64 = this.curDy
+      const dl: f64 = Math.sqrt(ddx * ddx + ddy * ddy)
+      if (dl > 0.05) {
+        ddx = ddx / dl
+        ddy = ddy / dl
+      } else {
+        ddx = this.camFwdX
+        ddy = this.camFwdY
+      }
+      this.myDashX = ddx
+      this.myDashY = ddy
+      this.myDashT = 0.16
+      if (this.myJumpT < 0.35) {
+        this.myJumpT = 0.35
+      }
+      this.spawnPart(this.myVX, this.myVY, 0.0, 0.0, 0.0, 0.0, 0.32, 42.0, col, 2)
+      this.spawnBurst(this.myVX, this.myVY, 10.0, 10, 95.0, col, 0, 3.6)
+      playSound(SND_DASH)
+    } else {
+      const actLvl: i32 = slot === 4 ? 3 : 2
+      this.spawnPart(this.myVX, this.myVY, 0.0, 0.0, 0.0, 0.0, slot === 4 ? 0.55 : 0.38, slot === 4 ? 110.0 : 64.0, slot === 4 ? 0xffcf5a : col, 2)
+      this.spawnBurst(this.myVX, this.myVY, 14.0, slot === 4 ? 18 : 10, slot === 4 ? 130.0 : 85.0, slot === 4 ? 0xffcf5a : col, 0, slot === 4 ? 4.5 : 3.4)
+      if (this.bossId !== toU32(0) && this.bossAlive) {
+        const d2: f64 = (this.bossX - this.myVX) * (this.bossX - this.myVX) + (this.bossY - this.myVY) * (this.bossY - this.myVY)
+        if (d2 <= (REACH * 1.2) * (REACH * 1.2)) {
+          this.spawnAttackFx(this.myVX, this.myVY, this.myCls, actLvl, true)
+        }
+      }
+      if (slot === 4 && this.shake < 0.45) {
+        this.shake = 0.45
+      }
+      playSound(slot === 4 ? SND_CRIT : SND_SWING)
+    }
   }
 
   spawnPart(x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64, life: f64, size: f64, col: i32, kind: i32): void {
@@ -751,6 +891,8 @@ class GameState {
       this.myY = getF32(rxBuf, p + 12)
       this.myVX = this.myX
       this.myVY = this.myY
+      this.myVelX = 0.0
+      this.myVelY = 0.0
       this.camX = this.myX
       this.camY = this.myY
       const nlen: i32 = getB(rxBuf, p + 16)
@@ -1023,6 +1165,26 @@ class GameState {
       const who: string = decodeAscii(rxBuf, p + 5, nlen)
       const txt: string = decodeAscii(rxBuf, p + 6 + nlen, tlen)
       this.pushChat(`${who}: ${txt}`)
+    } else if (op === X_WAVE) {
+      if (p + 18 > end) {
+        return
+      }
+      this.waveSeq = getU16(rxBuf, p)
+      this.waveX = getF32(rxBuf, p + 2)
+      this.waveY = getF32(rxBuf, p + 6)
+      this.waveStart = toI32(getU32(rxBuf, p + 10))
+      this.waveSpeed = getF32(rxBuf, p + 14)
+    } else if (op === X_BUFF) {
+      if (p + 5 > end) {
+        return
+      }
+      const prevSt: i32 = this.buffStacks
+      this.buffStacks = getB(rxBuf, p)
+      this.buffUntil = toI32(getU32(rxBuf, p + 1))
+      if (this.buffStacks > 0 && this.buffStacks >= prevSt) {
+        this.spawnPart(this.myVX, this.myVY, 0.0, 0.0, 0.0, 0.0, 0.55, 80.0, 0xffcf5a, 2)
+        this.spawnBurst(this.myVX, this.myVY, 18.0, 14, 90.0, 0xffcf5a, 0, 4.0)
+      }
     }
   }
 
@@ -1114,19 +1276,35 @@ class GameState {
     // release inside one step never reads as pressed: the step's key events
     // catch those taps.
     let keyAttack: boolean = false
+    let keyJump: boolean = false
+    let keySkill: i32 = 0
     let keyRun: boolean = false
     for (let i: i32 = 0; i < toI32(input.step.events.length); i++) {
       const ev = input.step.events[i]
       if (ev.type === EVENT_KEY && ev.action === ACTION_PRESS) {
         if (ev.key === KEY_SPACE) {
+          keyJump = true
+        } else if (ev.key === KEY_CHAR && ev.code === 49) {
           keyAttack = true
+        } else if (ev.key === KEY_CHAR && ev.code === 50) {
+          keySkill = 2
+        } else if (ev.key === KEY_CHAR && ev.code === 51) {
+          keySkill = 3
+        } else if (ev.key === KEY_CHAR && ev.code === 52) {
+          keySkill = 4
         } else if (ev.key === KEY_CHAR && ev.code === 102) {
           keyRun = true
         }
       }
     }
+    if (keyJump) {
+      this.sendJump()
+    }
     if (this.map.pressed(this.aAttack) || keyAttack || tapAttack) {
       this.sendUse()
+    }
+    if (keySkill >= 2) {
+      this.sendSkill(keySkill)
     }
     if (this.map.pressed(this.aRun) || keyRun || tapRun) {
       this.autoRun = !this.autoRun
@@ -1513,6 +1691,32 @@ class GameState {
     if (inside && this.myHp > 0) {
       this.dr.textCenter((this.isoX(this.myVX, this.myVY)), (this.isoY(this.myVX, this.myVY)) - 48, 2, "MOVE!", 0xff4d5e)
     }
+
+    // Stadium Wave expanding shockwave ring (Spacebar to jump over!)
+    if (this.waveStart > 0) {
+      const age: f64 = ft - toF64(this.waveStart)
+      const wr: f64 = age * this.waveSpeed
+      if (age >= 0.0 && wr <= 270.0) {
+        const wa: f64 = wr > 210.0 ? fmax(0.0, (270.0 - wr) / 60.0) : 1.0
+        this.drawIsoRingA(this.waveX, this.waveY, wr, 0x38e8ff, 4.5, 0.9 * wa)
+        this.drawIsoRingA(this.waveX, this.waveY, wr > 4.0 ? wr - 4.0 : 1.0, 0xffcf5a, 2.0, 0.85 * wa)
+        const myDist: f64 = Math.sqrt((this.myVX - this.waveX) * (this.myVX - this.waveX) + (this.myVY - this.waveY) * (this.myVY - this.waveY))
+        if (this.myHp > 0) {
+          if (myDist > wr - 14.0 && myDist < wr + 52.0 && this.myJumpT <= 0.0) {
+            this.dr.textCenter(this.isoX(this.myVX, this.myVY), this.isoY(this.myVX, this.myVY) - 66.0, 2, "JUMP! [SPACE]", 0x38e8ff)
+          }
+          if (Math.abs(myDist - wr) < 16.0 && this.myJumpT > 0.0 && this.waveDodgedSeq !== this.waveSeq) {
+            this.waveDodgedSeq = this.waveSeq
+            this.dodgeUntil = this.nowTime + 900.0
+            this.spawnBurst(this.myVX, this.myVY, 24.0, 10, 80.0, 0x38e8ff, 0, 3.2)
+          }
+        }
+      }
+    }
+    if (this.nowTime < this.dodgeUntil) {
+      const da: f64 = fmin(1.0, (this.dodgeUntil - this.nowTime) / 300.0)
+      this.dr.textCenterA(this.isoX(this.myVX, this.myVY), this.isoY(this.myVX, this.myVY) - 72.0 - (1.0 - da) * 14.0, 1.8, "DODGED!", 0x4dff88, da)
+    }
   }
 
   drawPlayer(wx: f64, wy: f64, fl: i32, swing: f64, face: f64, walk: f64, speed: f64, isSelf: boolean): void {
@@ -1543,21 +1747,31 @@ class GameState {
     }
 
     const act: i32 = fl >> 5
-    const sw: f64 = swing > 0.05 ? swing : act > 0 ? 0.55 : 0.0
+    const jumping: boolean = isSelf ? this.myJumpT > 0.0 : act === 4
+    const jumpArc: f64 = isSelf ? (this.myJumpT > 0.0 ? Math.sin((this.myJumpT / 0.55) * 3.14159) : 0.0) : act === 4 ? 0.85 : 0.0
+    const jumpZ: f64 = jumpArc * 36.0 * s
+    const sw: f64 = act === 4 ? 0.0 : swing > 0.05 ? swing : act > 0 ? 0.55 : 0.0
     const swSin: f64 = sw > 0.0 ? Math.sin(sw * 3.14159) : 0.0
     const fxCol: i32 = act === 3 ? 0xff4dff : act === 2 ? 0xffcf5a : cls === 1 ? 0xb48eff : cls === 2 ? 0x4dff88 : cls === 3 ? 0xffbb33 : 0xff5a5a
 
     // Walk cycle bounce, stride, and lean
-    const runAmt: f64 = fmin(1.0, speed / 75.0)
+    const runAmt: f64 = jumping ? 0.0 : fmin(1.0, speed / 75.0)
     const stride: f64 = Math.sin(walk) * runAmt
     const bounce: f64 = Math.abs(Math.sin(walk)) * 2.4 * runAmt * s * 0.55
     const idleBob: f64 = (1.0 - runAmt) * Math.sin(this.nowTime / 340.0 + wx * 0.05) * 0.6 * s
-    const by: f64 = sy - bounce - idleBob
+    const by: f64 = sy - bounce - idleBob - jumpZ
     const swingLean: f64 = swing > 0.0 ? Math.sin(swing * 3.14159) * 3.2 * s : 0.0
     const lean: f64 = swingLean * face + runAmt * 1.1 * s * face
 
-    // Soft elliptical shadow + class ground aura (Mage purple rune ring / self gold-emerald ring)
-    const shScale: f64 = 1.0 - fmin(0.25, bounce * 0.02)
+    // Soft elliptical shadow (shrinks while airborne!) + Slayer buff golden aura + class ground aura
+    const shScale: f64 = fmax(0.42, 1.0 - fmin(0.25, bounce * 0.02) - jumpArc * 0.45)
+    if (isSelf && this.buffStacks > 0 && this.buffUntil > this.tick) {
+      const bp: f64 = 0.72 + 0.28 * Math.sin(this.nowTime / 180.0)
+      const br: f64 = (15.0 + toF64(this.buffStacks) * 2.5) * s
+      const bcol: i32 = this.buffStacks >= 5 ? 0xff4dff : 0xffcf5a
+      this.dr.glowEllipse(sx, sy, br, br * 0.4, bcol, (0.32 + toF64(this.buffStacks) * 0.07) * bp)
+      this.dr.ring(sx, sy, br * 0.9, br * 0.36, 0xfff0a0, 0.75 * bp)
+    }
     if (cls === 1) {
       const mp: f64 = 0.68 + 0.32 * Math.sin(this.nowTime / 240.0 + wx)
       this.dr.glowEllipse(sx, sy, (14.0 + swSin * 5.0) * s, (5.5 + swSin * 2.0) * s, 0x9b4dff, (0.38 + swSin * 0.32) * mp)
@@ -2065,43 +2279,71 @@ class GameState {
     this.dr.lineA(pmx, pmy, pmx + this.camFwdX * 10.0, pmy + this.camFwdY * 10.0, 0x4dff88, 1.5, 0.85)
     this.dr.disc(pmx, pmy, 2.5, 0xffcf5a, 1.0)
 
-    // 3. Bottom-Center Ornate Action Bar (Class Skill Icon + HP + Cooldown + Rush + Stats)
-    const abW: i32 = 382
+    // 3. Bottom-Center Forged 4-Skill Action Bar + Spacebar Jump + HP + Slayer Buff Badge
+    if (this.buffStacks > 0 && this.buffUntil > this.tick) {
+      const remS: i32 = (this.buffUntil - this.tick) / 20
+      const mins: i32 = remS / 60
+      const secs: i32 = remS % 60
+      const secPad: string = secs < 10 ? `0${secs}` : `${secs}`
+      const pctBonus: i32 = this.buffStacks * 15
+      const buffTxt: string = `SLAYER x${this.buffStacks} (+${pctBonus}% DMG)  ${mins}:${secPad}`
+      const bwB: i32 = this.dr.textWidth(buffTxt, 1) + 20
+      const bxB: i32 = this.vw / 2 - bwB / 2
+      const byB: i32 = this.vh - 82
+      this.dr.rectI(bxB - 2, byB - 2, bxB + bwB + 2, byB + 16, this.buffStacks >= 5 ? 0xff4dff : 0xffcf5a, 220)
+      this.dr.rectI(bxB, byB, bxB + bwB, byB + 14, 0x160f24, 240)
+      this.dr.textCenterI(this.vw / 2, byB + 3, 1, buffTxt, this.buffStacks >= 5 ? 0xffb3ff : 0xffdf7a)
+    }
+
+    const abW: i32 = 434
     const abX: i32 = this.vw / 2 - abW / 2
-    const abY: i32 = this.vh - 54
+    const abY: i32 = this.vh - 60
     this.dr.rectI(abX - 4, abY - 4, abX + abW + 4, this.vh - 6, 0x09070d, 235)
     this.dr.rectI(abX - 2, abY - 2, abX + abW + 2, this.vh - 8, 0x4a4259, 225)
     this.dr.rectI(abX, abY, abX + abW, this.vh - 10, 0x14101a, 245)
 
-    // Forged Class Skill Icon slot on the left
-    const cdFrac: f64 = fmin(1.0, (this.nowTime - this.lastUseMs) / 1000.0)
-    const icX: i32 = abX + 6
-    const icY: i32 = abY + 5
-    this.dr.rectI(icX - 2, icY - 2, icX + 34, icY + 34, cdFrac >= 1.0 ? classColor(this.myCls) : 0x3b3545, RASTER_SOLID)
-    this.dr.sprite(SPR_ICON_X + this.myCls * 32, SPR_ICON_Y, 32, 32, toF64(icX), toF64(icY), 32.0, 32.0, 0.0, 0.0, 0.0, 0xffffff, cdFrac >= 1.0 ? 1.0 : 0.55)
+    // 4 Forged Class Skill Slots [1] [2] [3] [4] on the left
+    const clsCol: i32 = classColor(this.myCls)
+    for (let sl: i32 = 1; sl <= 4; sl++) {
+      const cdMax: f64 = sl === 1 ? 1000.0 : sl === 2 ? 4000.0 : sl === 3 ? 5000.0 : 10000.0
+      const lastT: f64 = sl === 1 ? this.lastUseMs : sl === 2 ? this.lastSkill2Ms : sl === 3 ? this.lastSkill3Ms : this.lastSkill4Ms
+      const frac: f64 = fmin(1.0, (this.nowTime - lastT) / cdMax)
+      const sxSlot: i32 = abX + 6 + (sl - 1) * 38
+      const sySlot: i32 = abY + 7
+      const borderCol: i32 = frac >= 1.0 ? (sl === 4 ? 0xffcf5a : sl === 3 ? 0x38e8ff : clsCol) : 0x3b3545
+      this.dr.rectI(sxSlot - 2, sySlot - 2, sxSlot + 32, sySlot + 34, borderCol, RASTER_SOLID)
+      this.dr.rectI(sxSlot, sySlot, sxSlot + 30, sySlot + 32, 0x120e1a, RASTER_SOLID)
+      const icIdx: i32 = (this.myCls + sl - 1) & 3
+      this.dr.sprite(SPR_ICON_X + icIdx * 32, SPR_ICON_Y, 32, 32, toF64(sxSlot + 1), toF64(sySlot + 1), 28.0, 28.0, 0.0, 0.0, 0.0, sl === 4 ? 0xffe080 : sl === 3 ? 0x90f4ff : 0xffffff, frac >= 1.0 ? 1.0 : 0.4)
+      if (frac < 1.0) {
+        const covH: i32 = toI32(32.0 * (1.0 - frac))
+        this.dr.rectI(sxSlot, sySlot, sxSlot + 30, sySlot + covH, 0x05030a, 185)
+      }
+      this.dr.textI(sxSlot + 2, sySlot + 2, 1, `${sl}`, 0xffffff)
+    }
 
-    // HP Bar
+    // HP Bar + [SPACE] Jump indicator
     const hpW: i32 = 160
-    const hpX: i32 = abX + 46
-    const hpY: i32 = abY + 6
+    const hpX: i32 = abX + 162
+    const hpY: i32 = abY + 7
     const ghostSecs: i32 = this.myReviveAt > this.tick ? (this.myReviveAt - this.tick) / 20 : 0
     this.dr.rectI(hpX - 1, hpY - 1, hpX + hpW + 1, hpY + 13, 0x08060c, RASTER_SOLID)
     this.dr.rectI(hpX, hpY, hpX + hpW, hpY + 12, 0x261a24, RASTER_SOLID)
     this.dr.rectI(hpX, hpY, hpX + hpW * this.myHp / HP_MAX, hpY + 12, this.myHp <= 35 ? 0xd93829 : 0xc92a38, RASTER_SOLID)
     this.dr.textCenterI(hpX + hpW / 2, hpY + 2, 1, this.myHp > 0 ? `HP ${this.myHp}/${HP_MAX}` : `GHOST ${ghostSecs}S`, 0xffffff)
 
-    // Cooldown / Attack Bar
-    const cdW: i32 = 162
-    const cdX: i32 = abX + abW - cdW - 6
-    this.dr.rectI(cdX - 1, hpY - 1, cdX + cdW + 1, hpY + 13, 0x08060c, RASTER_SOLID)
-    this.dr.rectI(cdX, hpY, cdX + cdW, hpY + 12, 0x1a1e2e, RASTER_SOLID)
-    this.dr.rectI(cdX, hpY, cdX + toI32(toF64(cdW) * cdFrac), hpY + 12, cdFrac >= 1.0 ? classColor(this.myCls) : 0x3b4a6e, RASTER_SOLID)
-    this.dr.textCenterI(cdX + cdW / 2, hpY + 2, 1, `[SPACE] ${classAttackName(this.myCls)}`, 0xffffff)
+    const jmpFrac: f64 = fmin(1.0, (this.nowTime - this.lastJumpMs) / 800.0)
+    const jmpX: i32 = hpX + hpW + 8
+    const jmpW: i32 = abX + abW - jmpX - 6
+    this.dr.rectI(jmpX - 1, hpY - 1, jmpX + jmpW + 1, hpY + 13, 0x08060c, RASTER_SOLID)
+    this.dr.rectI(jmpX, hpY, jmpX + jmpW, hpY + 12, 0x162230, RASTER_SOLID)
+    this.dr.rectI(jmpX, hpY, jmpX + toI32(toF64(jmpW) * jmpFrac), hpY + 12, jmpFrac >= 1.0 ? 0x29b6d8 : 0x2c4b5c, RASTER_SOLID)
+    this.dr.textCenterI(jmpX + jmpW / 2, hpY + 2, 1, "[SPACE] JUMP", 0xffffff)
 
     // Bottom row of action bar: Glory, DMG, Kills, Rush/Chat status
-    this.dr.textI(hpX, abY + 24, 1, `GLORY ${this.myGlory}  DMG ${this.myFightDmg}  KILLS ${this.myKills}`, 0xffcf5a)
-    const rushStr: string = this.autoRun ? "[F: RUSH ON]" : "[F: RUSH] [ENTER: CHAT]"
-    this.dr.textI(abX + abW - 6 - this.dr.textWidth(rushStr, 1), abY + 24, 1, rushStr, this.autoRun ? 0x4dff88 : 0x9a93b5)
+    this.dr.textI(hpX, abY + 26, 1, `GLORY ${this.myGlory}  DMG ${this.myFightDmg}  KILLS ${this.myKills}`, 0xffcf5a)
+    const rushStr: string = this.autoRun ? "[F: RUSH ON]" : "[F: RUSH]"
+    this.dr.textI(abX + abW - 6 - this.dr.textWidth(rushStr, 1), abY + 26, 1, rushStr, this.autoRun ? 0x4dff88 : 0x9a93b5)
 
     // 4. Bottom-Left Dark Translucent Chat Panel
     const hasChat: boolean = (this.nowTime < this.chatUntil0 && this.chat0.length > 0) || (this.nowTime < this.chatUntil1 && this.chat1.length > 0)
@@ -2189,23 +2431,62 @@ class GameState {
     const f: f64 = 1.0 - Math.exp(-dt * 18.0)
     const prevMyX: f64 = this.myVX
     const prevMyY: f64 = this.myVY
-    this.myVX = this.myVX + (this.myX - this.myVX) * f
-    this.myVY = this.myVY + (this.myY - this.myVY) * f
+    // Hades 2-style silky movement: instant client-side velocity + snappy accel/decel + dash burst + smooth spring reconciliation!
+    if (this.joined) {
+      const targetVX: f64 = this.curDx * 100.0
+      const targetVY: f64 = this.curDy * 100.0
+      const moving: boolean = this.curDx !== 0.0 || this.curDy !== 0.0
+      const accelRate: f64 = moving ? 28.0 : 24.0
+      const af: f64 = 1.0 - Math.exp(-dt * accelRate)
+      this.myVelX = this.myVelX + (targetVX - this.myVelX) * af
+      this.myVelY = this.myVelY + (targetVY - this.myVelY) * af
+      let dashVX: f64 = 0.0
+      let dashVY: f64 = 0.0
+      if (this.myDashT > 0.0) {
+        this.myDashT = fmax(0.0, this.myDashT - dt)
+        dashVX = this.myDashX * 180.0
+        dashVY = this.myDashY * 180.0
+        this.spawnPart(this.myVX, this.myVY, 16.0, 0.0, 0.0, 10.0, 0.18, 4.2, classColor(this.myCls), 0)
+      }
+      this.myVX = fmax(0.0, fmin(10000.0, this.myVX + (this.myVelX + dashVX) * dt))
+      this.myVY = fmax(0.0, fmin(10000.0, this.myVY + (this.myVelY + dashVY) * dt))
+      const errX: f64 = this.myX - this.myVX
+      const errY: f64 = this.myY - this.myVY
+      const err2: f64 = errX * errX + errY * errY
+      if (err2 > 6400.0) {
+        this.myVX = this.myX
+        this.myVY = this.myY
+      } else {
+        const pull: f64 = 1.0 - Math.exp(-dt * (moving ? 9.0 : 14.0))
+        this.myVX = this.myVX + errX * pull
+        this.myVY = this.myVY + errY * pull
+      }
+    } else {
+      this.myVX = this.myVX + (this.myX - this.myVX) * f
+      this.myVY = this.myVY + (this.myY - this.myVY) * f
+    }
+    if (this.myJumpT > 0.0) {
+      const wasAir: boolean = this.myJumpT > 0.0
+      this.myJumpT = fmax(0.0, this.myJumpT - dt)
+      if (wasAir && this.myJumpT <= 0.0) {
+        this.spawnBurst(this.myVX, this.myVY, 2.0, 5, 45.0, 0x8a82a4, 1, 2.4)
+      }
+    }
     const myDx: f64 = (this.myVX - prevMyX) / dt
     const myDy: f64 = (this.myVY - prevMyY) / dt
     const mySp: f64 = Math.sqrt(myDx * myDx + myDy * myDy)
-    this.mySpeed = this.mySpeed + (mySp - this.mySpeed) * fmin(1.0, dt * 14.0)
+    this.mySpeed = this.mySpeed + (mySp - this.mySpeed) * fmin(1.0, dt * 16.0)
     if (mySp > 8.0) {
-      this.myWalk = this.myWalk + dt * (5.0 + mySp * 0.085)
-      const isoDx: f64 = myDx - myDy
-      if (isoDx < -4.0) {
+      this.myWalk = this.myWalk + dt * (5.2 + mySp * 0.085)
+      const camLat: f64 = myDx * this.camRightX + myDy * this.camRightY
+      if (camLat < -6.0) {
         this.myFace = -1.0
-      } else if (isoDx > 4.0) {
+      } else if (camLat > 6.0) {
         this.myFace = 1.0
       }
       this.myDustCd = this.myDustCd - dt
-      if (this.myDustCd <= 0.0 && this.myHp > 0) {
-        this.myDustCd = 0.14
+      if (this.myDustCd <= 0.0 && this.myHp > 0 && this.myJumpT <= 0.0) {
+        this.myDustCd = 0.13
         this.spawnPart(this.myVX + this.nextRand() * 6.0, this.myVY + this.nextRand() * 6.0, 2.0, -myDx * 0.15 + this.nextRand() * 14.0, -myDy * 0.15 + this.nextRand() * 14.0, 14.0, 0.34, 3.0, 0x5d5478, 1)
       }
     }
@@ -2537,6 +2818,17 @@ const makeSound = (id: i32): f64[] => {
     synthTone(buf, sr, 0.0, 0.14, 440.0, 440.0, SYNTH_TRIANGLE, 0.25, 8.0)
     synthTone(buf, sr, 0.12, 0.14, 554.0, 554.0, SYNTH_TRIANGLE, 0.25, 8.0)
     synthTone(buf, sr, 0.24, 0.18, 659.0, 880.0, SYNTH_SQUARE, 0.22, 10.0)
+    return buf
+  }
+  if (id === SND_JUMP) {
+    const buf = synthSilence(0.11, sr)
+    synthTone(buf, sr, 0.0, 0.11, 220.0, 540.0, SYNTH_TRIANGLE, 0.22, 14.0)
+    return buf
+  }
+  if (id === SND_DASH) {
+    const buf = synthSilence(0.14, sr)
+    synthTone(buf, sr, 0.0, 0.14, 480.0, 180.0, SYNTH_NOISE, 0.20, 16.0)
+    synthTone(buf, sr, 0.0, 0.09, 620.0, 920.0, SYNTH_TRIANGLE, 0.18, 18.0)
     return buf
   }
   return []

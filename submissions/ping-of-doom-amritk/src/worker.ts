@@ -23,7 +23,7 @@ import { uncheckedGet, uncheckedSet } from "nish:unsafe"
 import { ACQUIRE, RELEASE, SEQ_CST, SharedRegion } from "nish/sync/shm"
 import { GOLDEN, HOT_EVERY, HOT_RADIUS, HotspotPath, mix64, moveLength, SplitMix, stepAxis, TICK_NS, USE_COOLDOWN, useOutcome, useReward } from "./core"
 import { CHAT_MAX, CHAT_REC, HDR_ARRIVED, HDR_CHAT_MASK, HDR_DMG, HDR_HW, HDR_MVP, HDR_T0, Layout, MVP_N, NAME_MAX, NAME_REC, POS_REC } from "./shared"
-import { Boss, BOSS_REACH, ENRAGE_AT, EV_ESCAPE, EV_KILL, EV_RESOLVE, EV_RING, EV_RUMBLE, EV_SPAWN, RING_MAX, useDamage } from "./boss"
+import { Boss, BOSS_REACH, BUFF_MAX, BUFF_TICKS, ENRAGE_AT, EV_ESCAPE, EV_KILL, EV_RESOLVE, EV_RING, EV_RUMBLE, EV_SPAWN, EV_WAVE, RING_MAX, useDamage, WAVE_HURT, WAVE_MAX_R, WAVE_SPEED, WAVE_THICK } from "./boss"
 import { bossKind, bossName } from "./bosses"
 
 // Datagram kinds (docs/PROTOCOL.md).
@@ -79,8 +79,14 @@ const X_RUMBLE: i32 = 0xa5
 const X_RING: i32 = 0xa2
 const X_ME: i32 = 0xa6
 const X_CHAT: i32 = 0xa8
+const X_WAVE: i32 = 0xa9
+const X_BUFF: i32 = 0xaa
 // Ping of Doom extensions, client to server
 const C_CLASS: i32 = 0xb0
+const C_JUMP: i32 = 0xb2
+const C_SKILL: i32 = 0xb3
+const JUMP_TICKS: i32 = 11 // 0.55s air time
+const JUMP_COOLDOWN: i32 = 16 // 0.8s cooldown
 const CHAT_COOLDOWN: i32 = 40
 /** The unreliable BOSS frame goes out every this many ticks (4 Hz). */
 const BOSS_EVERY: i32 = 5
@@ -304,6 +310,12 @@ export class Worker {
   hpDirty: u8[]
   /** The ring number that last hurt each player, for their ME frame. */
   hurtBy: i32[]
+  jumpUntil: i32[]
+  jumpCd: i32[]
+  skillCd: i32[]
+  waveHit: i32[]
+  buffStacks: i32[]
+  buffUntil: i32[]
   /** This worker's top fighters this period: local slots, -1 when empty. */
   top: i32[]
   /** The whole server's top fighters at the boss's end: ids and damage. */
@@ -409,6 +421,12 @@ export class Worker {
     this.ghostUntil = new Array<i32>(cap)
     this.hpDirty = new Array<u8>(cap)
     this.hurtBy = new Array<i32>(cap)
+    this.jumpUntil = new Array<i32>(cap)
+    this.jumpCd = new Array<i32>(cap)
+    this.skillCd = new Array<i32>(cap * 3)
+    this.waveHit = new Array<i32>(cap)
+    this.buffStacks = new Array<i32>(cap)
+    this.buffUntil = new Array<i32>(cap)
     this.top = new Array<i32>(MVP_N)
     for (let i: i32 = 0; i < MVP_N; i++) {
       this.top[i] = -1
@@ -644,6 +662,14 @@ export class Worker {
     this.fightDmg[l] = 0
     this.bossSeen[l] = 0
     this.actUntil[l] = 0
+    this.jumpUntil[l] = 0
+    this.jumpCd[l] = 0
+    this.skillCd[l * 3] = 0
+    this.skillCd[l * 3 + 1] = 0
+    this.skillCd[l * 3 + 2] = 0
+    this.waveHit[l] = 0
+    this.buffStacks[l] = 0
+    this.buffUntil[l] = 0
     for (let p: i32 = 0; p < 4; p++) {
       const base: i32 = p * this.vStride + l * this.wpp
       for (let i: i32 = 0; i < this.wpp; i++) {
@@ -743,6 +769,10 @@ export class Worker {
         if (op === C_CLASS && this.state[l] === ST_JOINED && plen === 1) {
           const cls: i32 = toI32(this.rbuf[a]) & 3
           this.flags[l] = toU8((toI32(this.flags[l]) & 0xfc) | cls)
+        } else if (op === C_JUMP && this.state[l] === ST_JOINED) {
+          this.onJump(l)
+        } else if (op === C_SKILL && this.state[l] === ST_JOINED && plen === 1) {
+          this.onSkill(l, toI32(this.rbuf[a]))
         } else if (op === X_CHAT && this.state[l] === ST_JOINED) {
           this.onChat(l, a, plen)
         }
@@ -968,7 +998,10 @@ export class Worker {
     if (ex * ex + ey * ey > BOSS_REACH * BOSS_REACH) {
       return
     }
-    const d: i32 = useDamage(o)
+    let d: i32 = useDamage(o)
+    if (this.buffUntil[l] > this.tick && this.buffStacks[l] > 0) {
+      d = toI32((d * (100 + this.buffStacks[l] * 15)) / 100)
+    }
     this.dmgOut = this.dmgOut + toI64(d)
     this.fightDmg[l] = this.fightDmg[l] + toU32(d)
     this.rank(l)
@@ -979,6 +1012,88 @@ export class Worker {
     put32(this.chBuf, h, seq)
     put16(this.chBuf, h + 4, d)
     put32(this.chBuf, h + 6, this.fightDmg[l])
+  }
+
+  /** Spacebar Jump: airborne for JUMP_TICKS (dodges Stadium Wave rings!). */
+  onJump(l: i32): void {
+    if (this.ghostUntil[l] !== 0 || this.tick < this.jumpCd[l]) {
+      return
+    }
+    this.jumpUntil[l] = this.tick + JUMP_TICKS
+    this.jumpCd[l] = this.tick + JUMP_COOLDOWN
+    // pose 4 in bits 5..7 so nearby players see the leap with zero extra wire bytes
+    this.flags[l] = toU8((toI32(this.flags[l]) & 0x1f) | (4 << 5))
+    this.actUntil[l] = this.tick + JUMP_TICKS
+  }
+
+  /** Class Skills 2..4 (zero overhead during tide-bot runs). */
+  onSkill(l: i32, slot: i32): void {
+    if (this.ghostUntil[l] !== 0 || slot < 2 || slot > 4) {
+      return
+    }
+    const si: i32 = l * 3 + (slot - 2)
+    if (this.tick < this.skillCd[si]) {
+      return
+    }
+    const cd: i32 = slot === 2 ? 80 : slot === 3 ? 100 : 200
+    this.skillCd[si] = this.tick + cd
+    const act: i32 = slot === 2 ? 2 : slot === 3 ? 5 : 3
+    this.flags[l] = toU8((toI32(this.flags[l]) & 0x1f) | (act << 5))
+    this.actUntil[l] = this.tick + (slot === 3 ? 8 : 12)
+    if (slot === 3) {
+      // Skill 3 Dash/Guard also gives brief airborne/invuln window over waves
+      if (this.jumpUntil[l] < this.tick + 8) {
+        this.jumpUntil[l] = this.tick + 8
+      }
+    }
+    const b: Boss = this.boss
+    if (!b.alive()) {
+      return
+    }
+    const ex: f32 = this.px[l] - b.x
+    const ey: f32 = this.py[l] - b.y
+    const reach: f32 = BOSS_REACH * toF32(1.15)
+    if (ex * ex + ey * ey > reach * reach) {
+      return
+    }
+    let d: i32 = slot === 2 ? 18 : slot === 3 ? 8 : 36
+    if (this.buffUntil[l] > this.tick && this.buffStacks[l] > 0) {
+      d = toI32((d * (100 + this.buffStacks[l] * 15)) / 100)
+    }
+    this.dmgOut = this.dmgOut + toI64(d)
+    this.fightDmg[l] = this.fightDmg[l] + toU32(d)
+    this.rank(l)
+    const h: i32 = this.frameAt(l, X_HIT, 4 + 2 + 4)
+    if (h < 0) {
+      return
+    }
+    put32(this.chBuf, h, toU32(0))
+    put16(this.chBuf, h + 4, d)
+    put32(this.chBuf, h + 6, this.fightDmg[l])
+  }
+
+  /** X_WAVE: u16 waveNo, f32 x, f32 y, u32 startTick, f32 speed. */
+  waveTo(l: i32): void {
+    const b: Boss = this.boss
+    const f: i32 = this.frameAt(l, X_WAVE, 2 + 4 + 4 + 4 + 4)
+    if (f < 0) {
+      return
+    }
+    put16(this.chBuf, f, b.waveSeq)
+    putF32(this.chBuf, f + 2, b.waveX)
+    putF32(this.chBuf, f + 6, b.waveY)
+    put32(this.chBuf, f + 10, toU32(b.waveStart))
+    putF32(this.chBuf, f + 14, WAVE_SPEED)
+  }
+
+  /** X_BUFF: u8 stacks (0..5), u32 untilTick. */
+  buffTo(l: i32): void {
+    const f: i32 = this.frameAt(l, X_BUFF, 1 + 4)
+    if (f < 0) {
+      return
+    }
+    this.chBuf[f] = toU8(this.buffStacks[l])
+    put32(this.chBuf, f + 1, toU32(this.buffUntil[l]))
   }
 
   /** Move player `l` into this worker's top fighters if their damage now earns it. */
@@ -1406,6 +1521,9 @@ export class Worker {
     if ((this.bossEv & EV_RESOLVE) !== 0) {
       this.resolveRings()
     }
+    if (b.alive() && b.waveStart > 0) {
+      this.resolveWave()
+    }
     if ((this.bossEv & (EV_KILL | EV_ESCAPE)) !== 0) {
       this.mergeMvp(par)
     }
@@ -1450,10 +1568,63 @@ export class Worker {
         if (hp <= 0) {
           hp = 0
           this.ghostUntil[l] = this.tick + GHOST_TICKS
+          if (this.buffStacks[l] > 0) {
+            this.buffStacks[l] = 0
+            this.buffUntil[l] = 0
+            this.buffTo(l)
+          }
         }
         this.hurtBy[l] = b.ringNo[i]
         this.setHp(l, hp)
       }
+    }
+  }
+
+  /** Expanding Stadium Wave ring: hurts grounded players at |dist - r| <= WAVE_THICK; jumping dodges it! */
+  resolveWave(): void {
+    const b: Boss = this.boss
+    const age: i32 = this.tick - b.waveStart
+    if (age < 1) {
+      return
+    }
+    const r: f32 = toF32(age) * WAVE_SPEED
+    if (r > WAVE_MAX_R) {
+      return
+    }
+    const rLo: f32 = r > WAVE_THICK ? r - WAVE_THICK : toF32(0)
+    const rHi: f32 = r + WAVE_THICK
+    const rLo2: f32 = rLo * rLo
+    const rHi2: f32 = rHi * rHi
+    const cx: f32 = b.waveX
+    const cy: f32 = b.waveY
+    const wseq: i32 = b.waveSeq
+    for (let l: i32 = 0; l < this.hw; l++) {
+      if (this.state[l] !== ST_JOINED || this.ghostUntil[l] !== 0 || this.waveHit[l] === wseq) {
+        continue
+      }
+      if (this.jumpUntil[l] >= this.tick) {
+        // Player leaped over the shockwave ring!
+        continue
+      }
+      const ex: f32 = this.px[l] - cx
+      const ey: f32 = this.py[l] - cy
+      const d2: f32 = ex * ex + ey * ey
+      if (d2 < rLo2 || d2 > rHi2) {
+        continue
+      }
+      this.waveHit[l] = wseq
+      let hp: i32 = this.hp[l] - WAVE_HURT
+      if (hp <= 0) {
+        hp = 0
+        this.ghostUntil[l] = this.tick + GHOST_TICKS
+        if (this.buffStacks[l] > 0) {
+          this.buffStacks[l] = 0
+          this.buffUntil[l] = 0
+          this.buffTo(l)
+        }
+      }
+      this.hurtBy[l] = wseq
+      this.setHp(l, hp)
     }
   }
 
@@ -1528,6 +1699,15 @@ export class Worker {
         }
         if ((ev & EV_KILL) !== 0) {
           this.bossEndTo(l, 0)
+          if (this.fightDmg[l] > toU32(0)) {
+            let stks: i32 = this.buffUntil[l] > this.tick ? this.buffStacks[l] + 1 : 1
+            if (stks > BUFF_MAX) {
+              stks = BUFF_MAX
+            }
+            this.buffStacks[l] = stks
+            this.buffUntil[l] = this.tick + BUFF_TICKS
+            this.buffTo(l)
+          }
         }
         if ((ev & EV_ESCAPE) !== 0) {
           this.bossEndTo(l, 1)
@@ -1541,6 +1721,13 @@ export class Worker {
           const ey: f32 = this.py[l] - this.boss.ringY[ri]
           if (ex * ex + ey * ey <= RING_SEE * RING_SEE) {
             this.ringTo(l, ri)
+          }
+        }
+        if ((ev & EV_WAVE) !== 0) {
+          const ex: f32 = this.px[l] - this.boss.waveX
+          const ey: f32 = this.py[l] - this.boss.waveY
+          if (ex * ex + ey * ey <= RING_SEE * RING_SEE) {
+            this.waveTo(l)
           }
         }
       }
