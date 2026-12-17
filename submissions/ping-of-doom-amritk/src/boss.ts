@@ -57,33 +57,33 @@ const STOMP_R: f32 = 190
 //   bit 2 enraged, bits 3-4 HP quarter (0..3)
 export class Boss {
   seed: u64
-  period: i32 = -1
-  kind: i32 = 0
-  id: u32 = 0
-  x: f32 = 0
-  y: f32 = 0
   /** Everyone's damage, all time, when this period began. */
   base: i64 = 0
   /** Damage this period. */
   dmg: i64 = 0
   maxHp: i64 = 0
-  /** The period tick he died on, or -1. */
-  killedAt: i32 = -1
   hist: i64[]
   /** Per-period ±10% on the HP target, from the seed. */
   noise: f64 = 1
-  flags: u8 = 0
-  /** Rings drawn this period, and the period tick of the last. */
-  ringSeq: i32 = 0
-  ringLast: i32 = 0
-  /** The slot of the ring drawn this tick, or -1. */
-  ringNew: i32 = -1
   /** Per ring slot: its number this period, centre, radius, and the tick it hits (0 when empty). */
   ringNo: i32[]
   ringX: f32[]
   ringY: f32[]
   ringR: f32[]
   ringAt: i32[]
+  period: i32 = -1
+  kind: i32 = 0
+  id: u32 = 0
+  x: f32 = 0
+  y: f32 = 0
+  /** The period tick he died on, or -1. */
+  killedAt: i32 = -1
+  /** Rings drawn this period, and the period tick of the last. */
+  ringSeq: i32 = 0
+  ringLast: i32 = 0
+  /** The slot of the ring drawn this tick, or -1. */
+  ringNew: i32 = -1
+  flags: u8 = 0
 
   constructor(seed: u64) {
     this.seed = seed
@@ -232,7 +232,7 @@ export class Boss {
   }
 
   resize(pt: i32, s: i32): void {
-    const rate: f64 = toF64(this.dmg - this.hist[s - WINDOW]) / toF64(WINDOW * SAMPLE)
+    const rate: f64 = toF64(this.dmg - this.hist[s - WINDOW]) / (toF64(WINDOW) * toF64(SAMPLE))
     let target: f64 = (toF64(this.dmg) + rate * toF64(KILL_AT - pt)) * this.noise
     const lo: f64 = toF64(this.maxHp) * toF64(0.75)
     const hi: f64 = toF64(this.maxHp) * toF64(1.25)

@@ -1226,8 +1226,8 @@ export class Worker {
         put32(po, o, this.sess[l])
         putF32(po, o + 4, this.px[l])
         putF32(po, o + 8, this.py[l])
-        po[o + 12] = this.flags[l]
-        po[o + 13] = 1
+        uncheckedSet(po, o + 12, this.flags[l])
+        uncheckedSet(po, o + 13, toU8(1))
       } else {
         // keep the id of a slot in quarantine, so viewers can name it in LEAVE
         if (st === ST_FREE) {
@@ -1235,7 +1235,7 @@ export class Worker {
         } else {
           put32(po, o, this.sess[l])
         }
-        po[o + 13] = 0
+        uncheckedSet(po, o + 13, toU8(0))
       }
     }
     this.region.write(this.lay.pos(par, this.me * this.cap), po, 0, this.hw * POS_REC)
@@ -1877,7 +1877,7 @@ export class Worker {
         n = room
       }
       put16(out, o, 1 + 4 + 2 + 13 * n)
-      out[o + 2] = toU8(S_STATE)
+      uncheckedSet(out, o + 2, toU8(S_STATE))
       put32(out, o + 3, toU32(this.tick))
       put16(out, o + 7, n)
       o = o + 9

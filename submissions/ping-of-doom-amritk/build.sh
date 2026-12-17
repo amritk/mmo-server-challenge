@@ -10,7 +10,8 @@ command -v clang-18 >/dev/null && export CC="${CC:-clang-18}"
 mkdir -p bin build
 # --allow-panics: a site the compiler cannot prove panic-free (an index, an
 # overflow) keeps its run-time check instead of being refused.
-"$NISH" --allow-panics src/main.ts -o build/ --link bin/ping-of-doom
+# --cpu x86-64-v3: enables AVX2 256-bit SIMD, FMA, and BMI1/BMI2 (tzcnt/blsr).
+"$NISH" --allow-panics --cpu x86-64-v3 src/main.ts -o build/ --link bin/ping-of-doom
 
 # The browser client: client/main.ts, a nish/gfx game, for wasm32 ->
 # web/wasm/game.wasm and its loader game.mjs, plus nish/page/gfx and its
