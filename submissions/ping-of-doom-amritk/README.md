@@ -18,14 +18,14 @@ pumps. The earlier
 plain-JavaScript client is `web/classic.html`, for browsers without WebGPU.
 
 - **Language:** [Nish](https://github.com/amritk/nish), a TypeScript-syntax language compiled
-  ahead of time to native code through LLVM. Nish 0.67.0 is pinned in `install.sh` (the client needs its `nish/gfx` input, audio and `nish/host/socket`).
+  ahead of time to native code through LLVM. Nish 0.70.0 is pinned in `install.sh` (the client needs its `nish/gfx` input, audio and `nish/host/socket`).
 - **Dependencies:** none outside Nish's standard library (`nish:net`, `nish/sync/shm`, `nish/bytes`,
   prefork).
 
 ## Running it
 
 ```bash
-sudo ./install.sh                 # clang-18, Node 22, nish@0.67.0 into /opt/nish
+sudo ./install.sh                 # clang-18, Node 22, nish@0.70.0 into /opt/nish
 ./build.sh                        # -> bin/ping-of-doom
 HOTSPOT_SEED=42 PORT=7000 ./run.sh
 # from the repo root, in another shell:
@@ -122,6 +122,7 @@ other 24, over loopback, so there is no NIC limit. `--step-secs 60`, the officia
 | **+ slab-copy `send()`, fast `pad()`, `KEEP=151`, `REL_MAX=1370`** (2026-12-15, half-rig: 8 server + 8 bot CPUs, 22k→24k) | 22k (p99 **5 ms**), 23k (p99 **18 ms**, **79.3 KB/player/s**, down ~8% from 86 KB/p/s) PASS; at 24k steady state `views` dropped 28–31→**25.5 ms** (`late` 50 µs, `barrier` 20 µs), peaking at 51.8 ms during the 29.6 MB/tick (~38 Gbps) crowd spike |
 | **+ bitwise `seen[]` LEAVE, circle-chord AOI, `SEG=1395`, `KEEP2=22501`, `RING_SEE=450`, 5 Hz far boss** (2026-12-15, half-rig: 8 server + 8 bot CPUs, `SERVER_CPUS=4-7,20-23`) | 22k PASS (p99 **6 ms**, `7,399 B/p/s`), 23k PASS (p99 **18 ms**, **`63,188 B/p/s`**), 24k VOID (`tide-bot` overloaded on 8 CPUs, **`98,701 B/p/s`** — under the 100 KB/p/s budget, down from 104.4 KB/p/s) |
 | **+ zero-copy per-socket flush, per-phase `vsum`, `cellOf` mul, cached `gcell[]`** (2026-12-15, half-rig: 8 server + 8 bot CPUs, `SERVER_CPUS=4-7,20-23`) | 22k PASS (p99 **5 ms**, p50 2 / p95 4), 23k PASS (p99 **18 ms**, **`57,754 B/p/s`**, vis 100.000%); at 24k `views` dropped 29.4→**28.5 ms** (`2,092 µs/MB`), `peakLate` 105→**57.1 ms**, `gather` 875→**843 µs** |
+| **Nish 0.70.0 + `--cpu x86-64-v3` (AVX2/FMA/BMI1) + bounds/layout cleanup** (2026-12-16, half-rig: 8 server + 8 bot CPUs) | 22k PASS (p99 **6 ms**), 23k PASS (p99 **18 ms**, **`57,580 B/p/s`**, `views` dropped 21.06→**19.55 ms**, **`2,616 µs/MB`** — best yet!), 24k VOID (`tide-bot` overloaded on 8 CPUs, `0` resends) |
 
 The bot seed is random and the crowd density changes from run to run, so ±1k between single
 ramps is noise. Compare builds with back-to-back ramps.
