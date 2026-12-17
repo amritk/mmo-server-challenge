@@ -250,11 +250,13 @@ export class Worker {
   gslot: i32[]
   grec: u8[]
 
-  // views
+  // views (phase-major: 4 contiguous per-phase bitsets, 1 KB/player/phase instead of 4 KB)
   vis: u64[]
-  wpo: i32
+  wpp: i32
+  vStride: i32
   vsum: u64[]
-  spo: i32
+  spp: i32
+  sStride: i32
   seen: u64[]
   emit: i32[]
   emitN: i32 = 0
@@ -419,11 +421,13 @@ export class Worker {
     this.chatX = new Array<f32>(16)
     this.chatY = new Array<f32>(16)
 
-    this.wpo = toI32(gs / 64)
-    this.vis = new Array<u64>(cap * this.wpo)
-    this.spo = toI32((this.wpo + 63) / 64)
-    this.vsum = new Array<u64>(4 * cap * this.spo)
-    this.seen = new Array<u64>(this.wpo)
+    this.wpp = toI32((gs + 255) / 256)
+    this.vStride = cap * this.wpp
+    this.vis = new Array<u64>(4 * this.vStride)
+    this.spp = toI32((this.wpp + 63) / 64)
+    this.sStride = cap * this.spp
+    this.vsum = new Array<u64>(4 * this.sStride)
+    this.seen = new Array<u64>(this.wpp)
     this.emit = new Array<i32>(gs + 1)
     this.leaves = new Array<u32>(gs + 1)
     this.out = new Array<u8>(OUT_CAP)
@@ -640,13 +644,15 @@ export class Worker {
     this.fightDmg[l] = 0
     this.bossSeen[l] = 0
     this.actUntil[l] = 0
-    const base: i32 = l * this.wpo
-    for (let i: i32 = 0; i < this.wpo; i++) {
-      this.vis[base + i] = 0
-    }
-    const sb0: i32 = l * 4 * this.spo
-    for (let i: i32 = 0; i < 4 * this.spo; i++) {
-      this.vsum[sb0 + i] = 0
+    for (let p: i32 = 0; p < 4; p++) {
+      const base: i32 = p * this.vStride + l * this.wpp
+      for (let i: i32 = 0; i < this.wpp; i++) {
+        this.vis[base + i] = 0
+      }
+      const sb: i32 = p * this.sStride + l * this.spp
+      for (let i: i32 = 0; i < this.spp; i++) {
+        this.vsum[sb + i] = 0
+      }
     }
     return l
   }
@@ -1588,8 +1594,8 @@ export class Worker {
     const x: f32 = this.px[l]
     const y: f32 = this.py[l]
     const due: i32 = this.tick & 3
-    const base: i32 = l * this.wpo
-    const sbaseDue: i32 = (l * 4 + due) * this.spo
+    const dueBase: i32 = due * this.vStride + l * this.wpp
+    const sbaseDue: i32 = due * this.sStride + l * this.spp
     const st: i32[] = this.bstart
     const gxa: f32[] = this.gx
     const gya: f32[] = this.gy
@@ -1597,7 +1603,7 @@ export class Worker {
     const vis: u64[] = this.vis
     const vsum: u64[] = this.vsum
     const seen: u64[] = this.seen
-    for (let i: i32 = 0; i < this.wpo; i++) {
+    for (let i: i32 = 0; i < this.wpp; i++) {
       uncheckedSet(seen, i, toU64(0))
     }
     const emit: i32[] = this.emit
@@ -1630,6 +1636,8 @@ export class Worker {
         const kb: i32 = (ph * GRID + r) * GRID
         const a: i32 = uncheckedGet(st, kb + rc0)
         const b: i32 = uncheckedGet(st, kb + rc1 + 1)
+        const phBase: i32 = ph * this.vStride + l * this.wpp
+        const phSBase: i32 = ph * this.sStride + l * this.spp
         for (let k: i32 = a; k < b; k++) {
           const ex: f32 = uncheckedGet(gxa, k) - x
           const ey: f32 = uncheckedGet(gya, k) - y
@@ -1640,13 +1648,14 @@ export class Worker {
           if (g === self) {
             continue
           }
-          const wi: i32 = base + (g >> 6)
-          const bit: u64 = toU64(1) << toU64(g & 63)
+          const widx: i32 = g >> 8
+          const wi: i32 = phBase + widx
+          const bit: u64 = toU64(1) << toU64((g >> 2) & 63)
           const word: u64 = uncheckedGet(vis, wi)
           if ((word & bit) === toU64(0)) {
             uncheckedSet(vis, wi, word | bit)
-            const si: i32 = (l * 4 + ph) * this.spo + (g >> 12)
-            uncheckedSet(vsum, si, uncheckedGet(vsum, si) | (toU64(1) << toU64((g >> 6) & 63)))
+            const si: i32 = phSBase + (widx >> 6)
+            uncheckedSet(vsum, si, uncheckedGet(vsum, si) | (toU64(1) << toU64(widx & 63)))
             this.infoTo(l, g)
           }
           uncheckedSet(emit, en, k)
@@ -1665,13 +1674,13 @@ export class Worker {
         if (g === self) {
           continue
         }
-        const widx: i32 = g >> 6
-        const wi: i32 = base + widx
-        const bit: u64 = toU64(1) << toU64(g & 63)
+        const widx: i32 = g >> 8
+        const wi: i32 = dueBase + widx
+        const bit: u64 = toU64(1) << toU64((g >> 2) & 63)
         const word: u64 = uncheckedGet(vis, wi)
         if ((word & bit) === toU64(0)) {
           uncheckedSet(vis, wi, word | bit)
-          const si: i32 = sbaseDue + (g >> 12)
+          const si: i32 = sbaseDue + (widx >> 6)
           uncheckedSet(vsum, si, uncheckedGet(vsum, si) | (toU64(1) << toU64(widx & 63)))
           this.infoTo(l, g)
         }
@@ -1726,16 +1735,16 @@ export class Worker {
               continue
             }
             const g: i32 = uncheckedGet(gsl, k)
-            const widx: i32 = g >> 6
-            const wi: i32 = base + widx
-            const bit: u64 = toU64(1) << toU64(g & 63)
+            const widx: i32 = g >> 8
+            const wi: i32 = dueBase + widx
+            const bit: u64 = toU64(1) << toU64((g >> 2) & 63)
             const word: u64 = uncheckedGet(vis, wi)
             if ((word & bit) === toU64(0)) {
               if (d2 > AOI2) {
                 continue
               }
               uncheckedSet(vis, wi, word | bit)
-              const si: i32 = sbaseDue + (g >> 12)
+              const si: i32 = sbaseDue + (widx >> 6)
               uncheckedSet(vsum, si, uncheckedGet(vsum, si) | (toU64(1) << toU64(widx & 63)))
               this.infoTo(l, g)
             }
@@ -1776,31 +1785,31 @@ export class Worker {
       }
     }
     this.emitN = en
-    // leaves: the due phase's slots in view that were not seen this tick,
-    // computed 16 slots at a time with bitwise AND-NOT against the L1-hot `seen` bitset
+    // leaves: 64 due-phase slots per u64 word (4x denser than interleaved phases,
+    // 1 KB per player per phase, only 2 vsum words to scan!)
     let ln: i32 = bossLeft ? 1 : 0
     const leaves: u32[] = this.leaves
-    const mask: u64 = PHASE_MASK << toU64(due)
-    for (let si: i32 = 0; si < this.spo; si++) {
+    for (let si: i32 = 0; si < this.spp; si++) {
       let sw: u64 = uncheckedGet(vsum, sbaseDue + si)
       let swNew: u64 = sw
       while (sw !== toU64(0)) {
         const sb: i32 = Math.ctz64(sw)
         sw = sw & (sw - toU64(1))
         const i: i32 = si * 64 + sb
-        const wv0: u64 = uncheckedGet(vis, base + i)
-        const left: u64 = (wv0 & mask) & ~uncheckedGet(seen, i)
+        const wv0: u64 = uncheckedGet(vis, dueBase + i)
+        const left: u64 = wv0 & ~uncheckedGet(seen, i)
         if (left !== toU64(0)) {
           const wv: u64 = wv0 & ~left
-          uncheckedSet(vis, base + i, wv)
-          if ((wv & mask) === toU64(0)) {
+          uncheckedSet(vis, dueBase + i, wv)
+          if (wv === toU64(0)) {
             swNew = swNew & ~(toU64(1) << toU64(sb))
           }
           let w: u64 = left
           while (w !== toU64(0)) {
             const b: i32 = Math.ctz64(w)
             w = w & (w - toU64(1))
-            uncheckedSet(leaves, ln, this.wid[i * 64 + b])
+            const g: i32 = (i * 64 + b) * 4 + due
+            uncheckedSet(leaves, ln, uncheckedGet(this.wid, g))
             ln = ln + 1
           }
         }
