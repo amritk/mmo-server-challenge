@@ -143,22 +143,25 @@ const cellOf = (v: f32): i32 => {
 }
 
 const put16 = (b: u8[], o: i32, v: i32): void => {
-  b[o] = toU8(v & 0xff)
-  b[o + 1] = toU8((v >> 8) & 0xff)
+  uncheckedSet(b, o, toU8(v & 0xff))
+  uncheckedSet(b, o + 1, toU8((v >> 8) & 0xff))
 }
 const put32 = (b: u8[], o: i32, v: u32): void => {
-  b[o] = toU8(v & 0xff)
-  b[o + 1] = toU8((v >> 8) & 0xff)
-  b[o + 2] = toU8((v >> 16) & 0xff)
-  b[o + 3] = toU8((v >> 24) & 0xff)
+  uncheckedSet(b, o, toU8(v & 0xff))
+  uncheckedSet(b, o + 1, toU8((v >> 8) & 0xff))
+  uncheckedSet(b, o + 2, toU8((v >> 16) & 0xff))
+  uncheckedSet(b, o + 3, toU8((v >> 24) & 0xff))
 }
 const put64 = (b: u8[], o: i32, v: u64): void => {
   put32(b, o, toU32(v & 0xffffffff))
   put32(b, o + 4, toU32(v >> 32))
 }
-const get16 = (b: u8[], o: i32): i32 => toI32(b[o]) | (toI32(b[o + 1]) << 8)
+const get16 = (b: u8[], o: i32): i32 => toI32(uncheckedGet(b, o)) | (toI32(uncheckedGet(b, o + 1)) << 8)
 const get32 = (b: u8[], o: i32): u32 =>
-  toU32(b[o]) | (toU32(b[o + 1]) << 8) | (toU32(b[o + 2]) << 16) | (toU32(b[o + 3]) << 24)
+  toU32(uncheckedGet(b, o)) |
+  (toU32(uncheckedGet(b, o + 1)) << 8) |
+  (toU32(uncheckedGet(b, o + 2)) << 16) |
+  (toU32(uncheckedGet(b, o + 3)) << 24)
 const get64 = (b: u8[], o: i32): u64 => toU64(get32(b, o)) | (toU64(get32(b, o + 4)) << 32)
 const getF32 = (b: u8[], o: i32): f32 => bitsToF32(toI32(get32(b, o)))
 const putF32 = (b: u8[], o: i32, v: f32): void => put32(b, o, toU32(f32ToBits(v)))
