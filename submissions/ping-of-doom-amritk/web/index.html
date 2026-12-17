@@ -95,6 +95,36 @@
       loader,
       onError: (e) => { console.error(e); $("gone").style.display = "grid"; },
     });
+    // Upload Nano Banana world-atlas.png (1024x768) & sprites-atlas.png (512x256 -> Texture 0 rows 128..383)
+    (async () => {
+      const uploadPng = async (url, w, h, texId, rowOffset, metaIdx) => {
+        try {
+          const res = await fetch(url);
+          if (!res.ok) return;
+          const bmp = await createImageBitmap(await res.blob());
+          const oc = document.createElement("canvas");
+          oc.width = w; oc.height = h;
+          const ctx = oc.getContext("2d");
+          ctx.drawImage(bmp, 0, 0, w, h);
+          const img = ctx.getImageData(0, 0, w, h);
+          const st = mod.views().storage;
+          if (texId >= 0 && st.GFX_TEXTURES && st.GFX_TEXELS) {
+            const at = 1 + 4 * texId;
+            const first = st.GFX_TEXTURES[at] + rowOffset * w;
+            st.GFX_TEXELS.set(new Int32Array(img.data.buffer), first);
+            st.GFX_TEXTURES[at + 3] = st.GFX_TEXTURES[at + 3] + 1;
+            st.WORLD_META[metaIdx] = 1;
+          }
+        } catch (err) {
+          console.warn(url + " load skipped:", err);
+        }
+      };
+      const st = mod.views().storage;
+      await Promise.all([
+        uploadPng("./world-atlas.png", 1024, 768, st.WORLD_META[0], 0, 1),
+        uploadPng("./sprites-atlas.png", 512, 256, st.ATLAS[0], 128, 2),
+      ]);
+    })();
     $("play").disabled = false;
   } catch (e) {
     console.error(e);

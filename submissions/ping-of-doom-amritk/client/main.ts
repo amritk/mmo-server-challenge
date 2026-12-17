@@ -14,6 +14,7 @@ import { SYNTH_NOISE, SYNTH_SQUARE, SYNTH_TRIANGLE, synthSilence, synthTone } fr
 import { ACTION_PRESS, EVENT_KEY, KEY_CHAR, KEY_DOWN, KEY_LEFT, KEY_RIGHT, KEY_SPACE, KEY_UP, MOUSE_LEFT } from "nish/term"
 import { bossEscapeLine, bossName, bossSpawnLine, bossTitle } from "../src/bosses"
 import { HOT_RADIUS } from "../src/core"
+import { SPR_CLASS_X, SPR_CLASS_Y, SPR_CRAB_X, SPR_CRAB_Y, SPR_DRAGON_X, SPR_DRAGON_Y, SPR_HAMMER_X, SPR_HAMMER_Y, SPR_ICON_X, SPR_ICON_Y, SPR_LAVA_X, SPR_LAVA_Y, SPR_LICH_X, SPR_LICH_Y, SPR_PILLAR_X, SPR_PILLAR_Y, SPR_ROCK_X, SPR_ROCK_Y, SPR_TITAN_X, SPR_TITAN_Y } from "./art"
 import { Draw, drawSetup } from "./draw"
 import { SOCKET_CLOSED, SOCKET_IDLE, SOCKET_OPEN, socketConnect, socketReceive, socketSend, socketState } from "nish/host/socket"
 
@@ -53,6 +54,85 @@ const MAX_ENT: i32 = 512
 const MAX_RING: i32 = 64
 const MAX_POP: i32 = 48
 const MAX_PART: i32 = 256
+const MAX_PROPS: i32 = 64
+const propDepth: Float64Array = new Float64Array(MAX_PROPS)
+const propX: Float64Array = new Float64Array(MAX_PROPS)
+const propY: Float64Array = new Float64Array(MAX_PROPS)
+const propScale: Float64Array = new Float64Array(MAX_PROPS)
+const propFade: Float64Array = new Float64Array(MAX_PROPS)
+const propKind: Int32Array = new Int32Array(MAX_PROPS)
+const propBiome: Int32Array = new Int32Array(MAX_PROPS)
+
+// 3-Biome Continent Map across [0, 10000]^2 with organic sine-warped borders:
+//   0 = Volcanic Caldera  (Northeast, center 7600, 2600)
+//   1 = Emerald Plains    (South,     center 5000, 7800)
+//   2 = Twilight Voidwood (Northwest, center 2400, 2600)
+const biomeScore = (wx: f64, wy: f64, b: i32): f64 => {
+  const x: f64 = wx + Math.sin(wy / 850.0) * 480.0
+  const y: f64 = wy + Math.cos(wx / 850.0) * 480.0
+  const cx: f64 = b === 0 ? 7600.0 : b === 1 ? 5000.0 : 2400.0
+  const cy: f64 = b === 0 ? 2600.0 : b === 1 ? 7800.0 : 2600.0
+  const dx: f64 = x - cx
+  const dy: f64 = y - cy
+  return -Math.sqrt(dx * dx + dy * dy) / 380.0
+}
+
+const biomeWeight = (wx: f64, wy: f64, b: i32): f64 => {
+  const s0: f64 = biomeScore(wx, wy, 0)
+  const s1: f64 = biomeScore(wx, wy, 1)
+  const s2: f64 = biomeScore(wx, wy, 2)
+  const sm: f64 = fmax(s0, fmax(s1, s2))
+  const e0: f64 = Math.exp(s0 - sm)
+  const e1: f64 = Math.exp(s1 - sm)
+  const e2: f64 = Math.exp(s2 - sm)
+  const sum: f64 = e0 + e1 + e2
+  const num: f64 = b === 0 ? e0 : b === 1 ? e1 : e2
+  return num / sum
+}
+
+const biomeAt = (wx: f64, wy: f64): i32 => {
+  const s0: f64 = biomeScore(wx, wy, 0)
+  const s1: f64 = biomeScore(wx, wy, 1)
+  const s2: f64 = biomeScore(wx, wy, 2)
+  if (s1 >= s0 && s1 >= s2) {
+    return 1
+  }
+  if (s2 >= s0 && s2 >= s1) {
+    return 2
+  }
+  return 0
+}
+
+const biomeName = (b: i32): string => {
+  if (b === 1) {
+    return "EMERALD PLAINS"
+  }
+  if (b === 2) {
+    return "TWILIGHT VOIDWOOD"
+  }
+  return "VOLCANIC CALDERA"
+}
+
+const biomeAccent = (b: i32): i32 => {
+  if (b === 1) {
+    return 0x6dff88
+  }
+  if (b === 2) {
+    return 0xc878ff
+  }
+  return 0xff7a33
+}
+
+const biomeMapCol = (b: i32): i32 => {
+  if (b === 1) {
+    return 0x162b1c
+  }
+  if (b === 2) {
+    return 0x1c142e
+  }
+  return 0x261419
+}
+
 const MAX_PROJ: i32 = 160
 
 // Sounds
@@ -333,6 +413,8 @@ class GameState {
   camRightY: f64 = 1.0
   camPosX: f64 = 4825.0
   camPosY: f64 = 5000.0
+  curBiome: i32 = -1
+  zoneBannerUntil: f64 = 0.0
 
   hasHot: boolean = false
   hotX: f64 = 5000.0
@@ -1157,121 +1239,235 @@ class GameState {
     this.dr.ellipse(cx, cy, rx, ry > 2.0 ? ry : 2.0, col, toF64(alpha) / 256.0)
   }
 
-  // Volcanic cavern horizon + 3D perspective obsidian floor with glowing molten lava cracks.
+  // 3-Biome Nano Banana Continent: smooth horizon crossfade, perspective-depth floor blending & dithered 3D props.
   drawGround(): void {
     const hy: f64 = this.horizonY()
     const vw: f64 = toF64(this.vw)
     const vh: f64 = toF64(this.vh)
-    // Cavern sky gradient
-    this.dr.clear(0x0b0811)
-    this.dr.rect(0.0, 0.0, vw, hy, 0x130d18, 256)
-    this.dr.rect(0.0, hy - 55.0, vw, hy, 0x26151c, 160)
-    // Warm molten horizon glow
-    this.dr.glowEllipse(vw * 0.5, hy + 6.0, vw * 0.65, 68.0, 0xff4e18, 0.22)
-    // Distant volcanic cavern ridges (parallax with camYaw)
-    const ridgeShift: f64 = this.camYaw * 160.0
-    for (let i: i32 = -2; i < 14; i++) {
-      const rx: f64 = ((toF64(i) * 115.0 - ridgeShift) % (vw + 260.0) + (vw + 260.0)) % (vw + 260.0) - 130.0
-      const rh: f64 = 38.0 + toF64((i * 37 + 19) & 63)
-      const rw: f64 = 75.0 + toF64((i * 23 + 11) & 47)
-      this.dr.ellipse(rx, hy + 6.0, rw, rh, 0x110c14, 0.96)
-    }
-    // Obsidian volcanic floor base
-    this.dr.rect(0.0, hy, vw, vh, 0x16111a, 256)
-    this.dr.rect(0.0, hy, vw, hy + 65.0, 0x22141a, 110)
+    const hasW: boolean = this.dr.hasWorld()
 
-    // Perspective stone grid + molten lava fissures + basalt rocks
-    const tile: f64 = 80.0
-    const cxWorld: f64 = this.myVX + this.camFwdX * 260.0
-    const cyWorld: f64 = this.myVY + this.camFwdY * 260.0
+    // Track zone changes for WoW-style "ENTERING: ..." banner
+    const myB: i32 = biomeAt(this.myVX, this.myVY)
+    if (this.joined && myB !== this.curBiome) {
+      if (this.curBiome >= 0) {
+        this.zoneBannerUntil = this.nowTime + 3200.0
+      }
+      this.curBiome = myB
+    }
+
+    // Horizon biome weights (evaluated slightly ahead of camera so the sky shifts as you approach a border)
+    const hLookX: f64 = this.myVX + this.camFwdX * 350.0
+    const hLookY: f64 = this.myVY + this.camFwdY * 350.0
+    const hw0: f64 = biomeWeight(hLookX, hLookY, 0)
+    const hw1: f64 = biomeWeight(hLookX, hLookY, 1)
+    const hw2: f64 = biomeWeight(hLookX, hLookY, 2)
+    const domB: i32 = hw1 >= hw0 && hw1 >= hw2 ? 1 : hw2 >= hw0 && hw2 >= hw1 ? 2 : 0
+
+    this.dr.clear(domB === 1 ? 0x0b1218 : domB === 2 ? 0x0d0917 : 0x0b0811)
+    if (hasW) {
+      // 1. Panoramic Biome Horizons (each 512x256 in world-atlas.png, smooth crossfade at borders)
+      const bgH: f64 = hy + 38.0
+      const bgW: f64 = bgH * 2.0
+      const shift: f64 = ((this.camYaw * 240.0) % bgW + bgW) % bgW
+      // Draw dominant horizon at alpha 1.0, then crossfade any neighbor with weight > 0.03
+      for (let pass: i32 = 0; pass < 3; pass++) {
+        const b: i32 = pass === 0 ? domB : pass === 1 ? (domB + 1) % 3 : (domB + 2) % 3
+        const w: f64 = b === 0 ? hw0 : b === 1 ? hw1 : hw2
+        if (pass > 0 && w <= 0.03) {
+          continue
+        }
+        const a: f64 = pass === 0 ? 1.0 : w
+        const htx: i32 = b === 1 ? 512 : 0
+        const hty: i32 = b === 2 ? 256 : 0
+        let bx: f64 = -shift
+        while (bx < vw + bgW) {
+          this.dr.worldQuad(htx, hty, 512, 256, bx, -14.0, bgW, bgH, 0.0, 0.0, 0.0, 0xffffff, a)
+          bx = bx + bgW
+        }
+      }
+      // Subtle atmospheric horizon mist tinted to the dominant biome
+      const mistCol: i32 = domB === 1 ? 0x80a878 : domB === 2 ? 0x8852ff : 0xff4512
+      this.dr.glowEllipse(vw * 0.5, hy + 8.0, vw * 0.72, 46.0, mistCol, 0.18)
+    } else {
+      this.dr.rect(0.0, 0.0, vw, hy, 0x130d18, 256)
+      this.dr.glowEllipse(vw * 0.5, hy + 8.0, vw * 0.72, 78.0, 0xff4512, 0.28)
+    }
+
+    // 2. Perspective-Depth Blended Biome Floor (10 bands from horizon -> feet!)
+    // Evaluating biomeWeight at each band's world distance lets you SEE the next biome rolling toward you.
+    this.dr.rect(0.0, hy, vw, vh, domB === 1 ? 0x131f16 : domB === 2 ? 0x120f1c : 0x141019, 256)
+    if (hasW) {
+      const floorH: f64 = vh - hy
+      const bands: i32 = 10
+      const fwdProj: f64 = this.myVX * this.camFwdX + this.myVY * this.camFwdY
+      const sideProj: f64 = this.myVX * this.camRightX + this.myVY * this.camRightY
+      for (let b: i32 = 0; b < bands; b++) {
+        const t0: f64 = toF64(b) / toF64(bands)
+        const t1: f64 = toF64(b + 1) / toF64(bands)
+        const y0: f64 = hy + floorH * t0 * t0
+        const y1: f64 = hy + floorH * t1 * t1 + 1.0
+        const bh: f64 = y1 - y0
+        const tm: f64 = (t0 + t1) * 0.5
+        const tw: f64 = 52.0 + tm * tm * 240.0
+        const scrollX: f64 = ((sideProj * (0.28 + tm * 1.1) + this.camYaw * 140.0) % tw + tw) % tw
+        const scrollV: i32 = toI32(((fwdProj * 0.4 + toF64(b) * 20.0) % 168.0 + 168.0) % 168.0)
+        const sliceH: i32 = 30
+        const ty: i32 = 256 + (scrollV % (168 - sliceH))
+        const baseA: f64 = 0.3 + 0.68 * tm
+
+        const bandDist: f64 = 60.0 + (1.0 - tm) * (1.0 - tm) * 850.0
+        const bwx: f64 = this.myVX + this.camFwdX * bandDist
+        const bwy: f64 = this.myVY + this.camFwdY * bandDist
+        const fw0: f64 = biomeWeight(bwx, bwy, 0)
+        const fw1: f64 = biomeWeight(bwx, bwy, 1)
+        const fw2: f64 = biomeWeight(bwx, bwy, 2)
+        const bDom: i32 = fw1 >= fw0 && fw1 >= fw2 ? 1 : fw2 >= fw0 && fw2 >= fw1 ? 2 : 0
+
+        for (let pass: i32 = 0; pass < 3; pass++) {
+          const bm: i32 = pass === 0 ? bDom : pass === 1 ? (bDom + 1) % 3 : (bDom + 2) % 3
+          const bw: f64 = bm === 0 ? fw0 : bm === 1 ? fw1 : fw2
+          if (pass > 0 && bw <= 0.05) {
+            continue
+          }
+          const a: f64 = pass === 0 ? baseA : baseA * bw
+          const ftx: i32 = 512 + bm * 168
+          let fx: f64 = -scrollX - tw
+          while (fx < vw + tw) {
+            this.dr.worldQuad(ftx, ty, 168, sliceH, fx, y0, tw + 1.0, bh, 0.0, 0.0, 0.0, 0xdcd6ec, a)
+            fx = fx + tw
+          }
+        }
+      }
+      // Atmospheric depth haze along the horizon seam
+      this.dr.rect(0.0, hy - 4.0, vw, hy + 24.0, domB === 1 ? 0x0c1412 : 0x0c0812, 155)
+    }
+
+    // 3. Per-Tile Dithered 3D Biome Props & Ground Features (128x128 Nano Banana sprites!)
+    const tile: f64 = 110.0
+    const cxWorld: f64 = this.myVX + this.camFwdX * 290.0
+    const cyWorld: f64 = this.myVY + this.camFwdY * 290.0
     const gx0: i32 = toI32(Math.floor(cxWorld / tile))
     const gy0: i32 = toI32(Math.floor(cyWorld / tile))
-    const span: i32 = 8
+    const span: i32 = 7
+    const pulse: f64 = 0.74 + 0.26 * Math.sin(this.nowTime / 420.0)
+    let propN: i32 = 0
 
-    // Subtle stone grid lines on the ground
-    for (let gx: i32 = gx0 - span; gx <= gx0 + span; gx++) {
-      const wx: f64 = toF64(gx) * tile
-      if (wx < 0.0 || wx > 10000.0) {
-        continue
-      }
-      for (let gy: i32 = gy0 - span; gy < gy0 + span; gy++) {
-        const wy0: f64 = toF64(gy) * tile
-        const wy1: f64 = toF64(gy + 1) * tile
-        const d0: f64 = this.projDepth(wx, wy0)
-        const d1: f64 = this.projDepth(wx, wy1)
-        if (d0 < 30.0 || d1 < 30.0 || d0 > 1200.0 || d1 > 1200.0) {
-          continue
-        }
-        const a: f64 = fmax(0.04, 0.22 * (1.0 - fmin(1.0, (d0 + d1) / 2200.0)))
-        this.dr.lineA(this.isoX(wx, wy0), this.isoY(wx, wy0), this.isoX(wx, wy1), this.isoY(wx, wy1), 0x2b2133, 1.0, a)
-      }
-    }
-    for (let gy: i32 = gy0 - span; gy <= gy0 + span; gy++) {
-      const wy: f64 = toF64(gy) * tile
-      if (wy < 0.0 || wy > 10000.0) {
-        continue
-      }
-      for (let gx: i32 = gx0 - span; gx < gx0 + span; gx++) {
-        const wx0: f64 = toF64(gx) * tile
-        const wx1: f64 = toF64(gx + 1) * tile
-        const d0: f64 = this.projDepth(wx0, wy)
-        const d1: f64 = this.projDepth(wx1, wy)
-        if (d0 < 30.0 || d1 < 30.0 || d0 > 1200.0 || d1 > 1200.0) {
-          continue
-        }
-        const a: f64 = fmax(0.04, 0.22 * (1.0 - fmin(1.0, (d0 + d1) / 2200.0)))
-        this.dr.lineA(this.isoX(wx0, wy), this.isoY(wx0, wy), this.isoX(wx1, wy), this.isoY(wx1, wy), 0x2b2133, 1.0, a)
-      }
-    }
-
-    // Molten lava cracks & basalt rocks per tile
-    const lavaPulse: f64 = 0.72 + 0.28 * Math.sin(this.nowTime / 420.0)
     for (let gx: i32 = gx0 - span; gx <= gx0 + span; gx++) {
       for (let gy: i32 = gy0 - span; gy <= gy0 + span; gy++) {
-        const wx: f64 = (toF64(gx) + 0.5) * tile
-        const wy: f64 = (toF64(gy) + 0.5) * tile
-        if (wx < 0.0 || wx >= 10000.0 || wy < 0.0 || wy >= 10000.0) {
+        const jx: f64 = (tileHash(gx * 13 + 7, gy * 17 + 3) - 0.5) * 48.0
+        const jy: f64 = (tileHash(gy * 19 + 5, gx * 11 + 9) - 0.5) * 48.0
+        const wx: f64 = (toF64(gx) + 0.5) * tile + jx
+        const wy: f64 = (toF64(gy) + 0.5) * tile + jy
+        if (wx < 20.0 || wx >= 9980.0 || wy < 20.0 || wy >= 9980.0) {
           continue
         }
         const d: f64 = this.projDepth(wx, wy)
-        if (d < 36.0 || d > 1150.0) {
+        if (d < 42.0 || d > 1150.0) {
           continue
         }
         const cx: f64 = this.isoX(wx, wy)
         const cy: f64 = this.isoY(wx, wy)
-        if (cx < -100.0 || cx > vw + 100.0 || cy < hy - 20.0 || cy > vh + 80.0) {
+        if (cx < -140.0 || cx > vw + 140.0 || cy < hy - 10.0 || cy > vh + 110.0) {
           continue
         }
         const ps: f64 = this.projScale(d)
         const fade: f64 = fmax(0.0, 1.0 - d / 1150.0)
         const h: f64 = tileHash(gx, gy)
-        if (h < 0.22) {
-          // Glowing molten lava fissure
-          const ang: f64 = tileHash(gy * 7 + 3, gx * 11 + 5) * 3.14159
-          const lx: f64 = Math.cos(ang) * 28.0
-          const ly: f64 = Math.sin(ang) * 28.0
-          const mx: f64 = wx + (h - 0.11) * 40.0
-          const my: f64 = wy - (h - 0.11) * 30.0
-          if (this.projDepth(wx - lx, wy - ly) > 30.0 && this.projDepth(wx + lx, wy + ly) > 30.0) {
-            const x0: f64 = this.isoX(wx - lx, wy - ly)
-            const y0: f64 = this.isoY(wx - lx, wy - ly)
-            const xm: f64 = this.isoX(mx, my)
-            const ym: f64 = this.isoY(mx, my)
-            const x1: f64 = this.isoX(wx + lx, wy + ly)
-            const y1: f64 = this.isoY(wx + lx, wy + ly)
-            this.dr.glowEllipse(xm, ym, 18.0 * ps, 6.0 * ps, 0xff4500, 0.24 * fade * lavaPulse)
-            this.dr.lineA(x0, y0, xm, ym, 0xff5a14, fmax(1.2, 2.4 * ps), 0.78 * fade * lavaPulse)
-            this.dr.lineA(xm, ym, x1, y1, 0xff5a14, fmax(1.2, 2.4 * ps), 0.78 * fade * lavaPulse)
-            this.dr.lineA(x0, y0, xm, ym, 0xffd05a, fmax(0.7, 1.0 * ps), 0.85 * fade * lavaPulse)
-            this.dr.lineA(xm, ym, x1, y1, 0xffd05a, fmax(0.7, 1.0 * ps), 0.85 * fade * lavaPulse)
+        // Dithered biome pick at borders so props intermix naturally across zone lines
+        const pick: f64 = tileHash(gx * 5 + 11, gy * 7 + 13)
+        const tw0: f64 = biomeWeight(wx, wy, 0)
+        const tw1: f64 = biomeWeight(wx, wy, 1)
+        const tb: i32 = pick < tw0 ? 0 : pick < tw0 + tw1 ? 1 : 2
+
+        if (h < 0.24) {
+          // Flat ground feature (prop 0 for each biome: lava crater / wildflowers / arcane rift)
+          if (hasW) {
+            const fw: f64 = (66.0 + h * 105.0) * ps
+            const fh: f64 = fw * 0.62
+            if (tb === 0) {
+              this.dr.glowEllipse(cx, cy, fw * 0.52, fh * 0.42, 0xff4500, 0.28 * fade * pulse)
+            } else if (tb === 2) {
+              this.dr.glowEllipse(cx, cy, fw * 0.52, fh * 0.42, 0x9b4dff, 0.26 * fade * pulse)
+            }
+            const tx: i32 = tb === 1 ? 512 : 0
+            const ty: i32 = tb === 2 ? 640 : 512
+            const ga: f64 = tb === 1 ? 0.92 * fade : (0.82 + 0.18 * pulse) * fade
+            this.dr.worldQuad(tx, ty, 128, 128, cx, cy, fw, fh, 0.5, 0.5, 0.0, 0xffffff, ga)
+          } else {
+            const fw: f64 = (66.0 + h * 110.0) * ps
+            this.dr.sprite(SPR_LAVA_X, SPR_LAVA_Y, 96, 48, cx, cy, fw, fw * 0.34, 0.5, 0.5, 0.0, 0xffffff, fade)
           }
-        } else if (h > 0.86) {
-          // Dark basalt rock with volcanic rim highlight
-          const r: f64 = (4.5 + (h - 0.86) * 50.0) * ps
-          this.dr.ellipse(cx + r * 0.2, cy + r * 0.15, r * 1.35, r * 0.45, 0x06040a, 0.65 * fade)
-          this.dr.ellipse(cx, cy - r * 0.35, r * 1.1, r * 0.75, 0x241d2b, fade)
-          this.dr.ellipse(cx - r * 0.25, cy - r * 0.6, r * 0.45, r * 0.25, 0x473852, 0.8 * fade)
+        } else if (h > 0.78 && propN < MAX_PROPS) {
+          // Upright 3D biome prop: keep clear of immediate boss center so combat stays readable
+          if (this.bossId !== toU32(0)) {
+            const bdx: f64 = wx - this.bossX
+            const bdy: f64 = wy - this.bossY
+            if (bdx * bdx + bdy * bdy < 165.0 * 165.0) {
+              continue
+            }
+          }
+          propDepth[propN] = d
+          propX[propN] = cx
+          propY[propN] = cy
+          propScale[propN] = ps * (0.88 + (h - 0.78) * 2.4)
+          propFade[propN] = fade
+          propKind[propN] = h > 0.93 ? 3 : h > 0.86 ? 2 : 1
+          propBiome[propN] = tb
+          propN = propN + 1
         }
+      }
+    }
+
+    // Insertion-sort upright props farthest -> nearest
+    for (let i: i32 = 1; i < propN; i++) {
+      const kd: f64 = propDepth[i]
+      const kx: f64 = propX[i]
+      const ky: f64 = propY[i]
+      const ks: f64 = propScale[i]
+      const kf: f64 = propFade[i]
+      const kk: i32 = propKind[i]
+      const kb: i32 = propBiome[i]
+      let j: i32 = i - 1
+      while (j >= 0 && propDepth[j] < kd) {
+        propDepth[j + 1] = propDepth[j]
+        propX[j + 1] = propX[j]
+        propY[j + 1] = propY[j]
+        propScale[j + 1] = propScale[j]
+        propFade[j + 1] = propFade[j]
+        propKind[j + 1] = propKind[j]
+        propBiome[j + 1] = propBiome[j]
+        j = j - 1
+      }
+      propDepth[j + 1] = kd
+      propX[j + 1] = kx
+      propY[j + 1] = ky
+      propScale[j + 1] = ks
+      propFade[j + 1] = kf
+      propKind[j + 1] = kk
+      propBiome[j + 1] = kb
+    }
+
+    for (let i: i32 = 0; i < propN; i++) {
+      const cx: f64 = propX[i]
+      const cy: f64 = propY[i]
+      const ps: f64 = propScale[i]
+      const fade: f64 = propFade[i]
+      const kind: i32 = propKind[i]
+      const tb: i32 = propBiome[i]
+      const baseSz: f64 = kind === 3 && tb >= 1 ? 82.0 : 66.0
+      const pw: f64 = baseSz * ps
+      this.dr.ellipse(cx, cy + 2.0 * ps, pw * 0.4, pw * 0.13, 0x050308, 0.65 * fade)
+      if (hasW) {
+        if (tb === 0 && kind === 3) {
+          this.dr.glow(cx, cy - pw * 0.35, pw * 0.5, 0xff6a14, 0.24 * fade * pulse)
+        } else if (tb === 2 && kind === 1) {
+          this.dr.glow(cx, cy - pw * 0.35, pw * 0.5, 0x9b4dff, 0.24 * fade * pulse)
+        }
+        const tx: i32 = (tb === 1 ? 512 : 0) + kind * 128
+        const ty: i32 = tb === 2 ? 640 : 512
+        this.dr.worldQuad(tx, ty, 128, 128, cx, cy + 4.0 * ps, pw, pw, 0.5, 0.94, 0.0, 0xffffff, fade)
+      } else {
+        this.dr.sprite(SPR_ROCK_X, SPR_ROCK_Y, 64, 64, cx, cy, pw * 0.6, pw * 0.6, 0.5, 0.88, 0.0, 0xffffff, fade)
       }
     }
   }
@@ -1360,120 +1556,110 @@ class GameState {
     const swingLean: f64 = swing > 0.0 ? Math.sin(swing * 3.14159) * 3.2 * s : 0.0
     const lean: f64 = swingLean * face + runAmt * 1.1 * s * face
 
-    // Soft elliptical shadow + class ground aura (Mage purple rune / self green-gold ring)
+    // Soft elliptical shadow + class ground aura (Mage purple rune ring / self gold-emerald ring)
     const shScale: f64 = 1.0 - fmin(0.25, bounce * 0.02)
     if (cls === 1) {
-      // Mage: glowing purple arcane rune ring on the ground (like the reference!)
-      const mp: f64 = 0.6 + 0.4 * Math.sin(this.nowTime / 240.0 + wx)
-      this.dr.glowEllipse(sx, sy, (11.0 + swSin * 4.0) * s, (4.4 + swSin * 1.6) * s, 0x9b4dff, (0.32 + swSin * 0.35) * mp)
-      this.dr.ellipse(sx, sy, (8.8 + swSin * 2.5) * s, (3.4 + swSin * 1.0) * s, 0xd99eff, 0.48)
+      const mp: f64 = 0.68 + 0.32 * Math.sin(this.nowTime / 240.0 + wx)
+      this.dr.glowEllipse(sx, sy, (14.0 + swSin * 5.0) * s, (5.5 + swSin * 2.0) * s, 0x9b4dff, (0.38 + swSin * 0.32) * mp)
+      this.dr.ring(sx, sy, (12.5 + swSin * 3.0) * s, (4.8 + swSin * 1.2) * s, 0xe0aaff, 0.72 * mp)
     } else if (isSelf) {
       const pulse: f64 = 0.5 + 0.5 * Math.sin(this.nowTime / 220.0)
-      this.dr.ellipse(sx, sy, (9.2 + pulse * 1.0) * s, (3.8 + pulse * 0.4) * s, 0x4dff88, 0.32 + pulse * 0.14)
-      this.dr.glowEllipse(sx, sy, 11.5 * s, 4.8 * s, 0xffcf5a, 0.2)
+      this.dr.glowEllipse(sx, sy, 14.0 * s, 5.6 * s, 0xffcf5a, 0.28)
+      this.dr.ring(sx, sy, (11.5 + pulse * 1.2) * s, (4.6 + pulse * 0.5) * s, 0x4dff88, 0.65 + pulse * 0.2)
     }
-    this.dr.ellipse(sx, sy, 6.5 * s * shScale, 2.6 * s * shScale, 0x050308, 0.62)
+    this.dr.ellipse(sx, sy, 8.0 * s * shScale, 3.2 * s * shScale, 0x050308, 0.68)
 
-    const bodyCol: i32 = isSelf ? 0x3b3545 : cls === 0 ? 0x453b4a : cls === 1 ? 0x36244f : cls === 2 ? 0x1d3b2b : 0x4a3d2a
-    const trimCol: i32 = isSelf ? 0xd9383a : classColor(cls)
-    const darkOut: i32 = 0x09060d
+    // Nano Banana 128x128 3/4 rear-facing hero sprite with full procedural animation:
+    // idle breathing, snappy run-cycle squash/stretch + stride rock, horizontal flip, and 3-stage attack lunge!
+    const breath: f64 = Math.sin(this.nowTime / 340.0 + wx * 0.05) * (1.0 - runAmt)
+    const stepLift: f64 = Math.abs(Math.sin(walk)) * runAmt
+    let animSqX: f64 = 1.0 - breath * 0.025 + (1.0 - stepLift) * 0.05 * runAmt - stepLift * 0.04 * runAmt
+    let animSqY: f64 = 1.0 + breath * 0.035 + stepLift * 0.09 * runAmt - (1.0 - stepLift) * 0.04 * runAmt
+    let atkLungeX: f64 = 0.0
+    let atkLungeY: f64 = 0.0
+    let atkRot: f64 = 0.0
+    if (sw > 0.02) {
+      if (sw > 0.78) {
+        // Stage 1: Anticipation coil (pull back & squash)
+        const k: f64 = (1.0 - sw) / 0.22
+        atkLungeX = -3.0 * k * s * face
+        atkRot = -0.2 * k * face
+        animSqX = animSqX + 0.09 * k
+        animSqY = animSqY - 0.08 * k
+      } else if (sw > 0.32) {
+        // Stage 2: Explosive forward strike lunge & stretch
+        const k: f64 = Math.sin(((sw - 0.32) / 0.46) * 3.14159)
+        atkLungeX = 8.5 * k * s * face
+        atkLungeY = -4.5 * k * s
+        atkRot = 0.26 * k * face
+        animSqX = animSqX - 0.05 * k
+        animSqY = animSqY + 0.11 * k
+      } else {
+        // Stage 3: Elastic follow-through settle
+        const k: f64 = sw / 0.32
+        atkLungeX = 2.0 * k * s * face
+        atkRot = 0.08 * k * face
+      }
+    }
+    const tilt: f64 = stride * 0.11 * face + atkRot
+    const sprTint: i32 = sw > 0.15 ? rasterMix(0xffffff, fxCol, swSin * 0.3) : 0xffffff
+    const flipX: boolean = face < 0.0
+    if (this.dr.hasSprites()) {
+      const baseSz: f64 = isSelf ? 58.0 : 48.0
+      const sprW: f64 = baseSz * s * animSqX
+      const sprH: f64 = baseSz * s * animSqY
+      this.dr.spriteFlip(cls * 128, 128, 128, 128, sx + lean * 0.3 + atkLungeX, by + 3.0 * s + atkLungeY, sprW, sprH, 0.5, 0.94, tilt, flipX, sprTint, 1.0)
+    } else {
+      const baseW: f64 = isSelf ? 34.0 : 28.0
+      const sprW: f64 = baseW * s * animSqX
+      const sprH: f64 = baseW * (64.0 / 48.0) * s * animSqY
+      this.dr.spriteFlip(SPR_CLASS_X + cls * 48, SPR_CLASS_Y, 48, 64, sx + lean * 0.3 + atkLungeX, by + 2.0 * s + atkLungeY, sprW, sprH, 0.5, 0.94, tilt, flipX, sprTint, 1.0)
+    }
 
-    // Animated alternating legs (with dark outlines)
-    const legA: f64 = stride * 2.8 * s
-    const legLiftA: f64 = fmax(0.0, stride) * 2.0 * s
-    const legLiftB: f64 = fmax(0.0, -stride) * 2.0 * s
-    this.dr.line(sx - 1.8 * s, by - 4.5 * s, sx - 1.8 * s - legA * face, sy - legLiftB, darkOut, 3.4 * s)
-    this.dr.line(sx + 1.8 * s, by - 4.5 * s, sx + 1.8 * s + legA * face, sy - legLiftA, darkOut, 3.4 * s)
-    this.dr.line(sx - 1.8 * s, by - 4.5 * s, sx - 1.8 * s - legA * face, sy - legLiftB, 0x2a2433, 2.0 * s)
-    this.dr.line(sx + 1.8 * s, by - 4.5 * s, sx + 1.8 * s + legA * face, sy - legLiftA, 0x2a2433, 2.0 * s)
-
-    // Armored torso (dark-outlined pixel-ARPG style)
-    const tx: f64 = sx + lean * 0.3
-    this.dr.ellipse(tx, by - 9.0 * s, 5.2 * s, 6.6 * s, darkOut, 1.0)
-    this.dr.ellipse(tx, by - 9.0 * s, 4.3 * s, 5.7 * s, bodyCol, 1.0)
-    // Shoulder pauldrons
-    this.dr.ellipse(tx - 4.2 * s, by - 12.2 * s, 2.5 * s, 2.0 * s, darkOut, 1.0)
-    this.dr.ellipse(tx + 4.2 * s, by - 12.2 * s, 2.5 * s, 2.0 * s, darkOut, 1.0)
-    this.dr.ellipse(tx - 4.2 * s, by - 12.2 * s, 1.9 * s, 1.4 * s, trimCol, 1.0)
-    this.dr.ellipse(tx + 4.2 * s, by - 12.2 * s, 1.9 * s, 1.4 * s, trimCol, 1.0)
-
-    // Seen-from-behind flowing cape (over the back for self & Warriors/Rangers!)
-    const capeWag: f64 = Math.sin(walk * 1.4) * 1.4 * runAmt * s
-    const capeCol: i32 = isSelf ? 0x8f1d24 : cls === 0 ? 0x7d1c24 : cls === 1 ? 0x512687 : cls === 2 ? 0x1b5c3b : 0xa67c2e
-    this.dr.ellipseRot(tx + capeWag * 0.4, by - 7.8 * s, 4.3 * s, 6.2 * s, capeWag * 0.03, darkOut, 0.95)
-    this.dr.ellipseRot(tx + capeWag * 0.4, by - 7.8 * s, 3.6 * s, 5.5 * s, capeWag * 0.03, capeCol, 0.98)
-
-    // Head (dark-outlined helmet/hood seen from behind!)
-    const hx: f64 = sx + lean * 0.45
-    const hy: f64 = by - 16.5 * s
-    this.dr.disc(hx, hy, 4.1 * s, darkOut, 1.0)
-    this.dr.disc(hx, hy, 3.3 * s, isSelf ? 0x6c6878 : 0x544e60, 1.0)
-
-    // Class headgear & matching weapons (animated on attack swing)
+    // Dynamic class attack & aura VFX over the animated hero sprite
     if (cls === 1) {
-      // Mage: pointed wizard hat + glowing Arcane Orb Staff
-      this.dr.ellipse(hx, hy - 2.4 * s, 5.2 * s, 1.7 * s, darkOut, 1.0)
-      this.dr.ellipse(hx, hy - 2.4 * s, 4.5 * s, 1.2 * s, 0x5c34a8, 1.0)
-      this.dr.ellipseRot(hx - face * 0.5 * s, hy - 5.8 * s, 2.3 * s, 4.0 * s, -face * 0.18, 0x7a44d9, 1.0)
-      const stX: f64 = tx + face * (5.0 + swSin * 2.5) * s
-      const tipX: f64 = stX + face * (1.8 + swSin * 3.5) * s
-      const tipY: f64 = by - (18.0 + swSin * 3.0) * s
-      this.dr.line(stX, by - 2.0 * s, tipX, tipY, darkOut, 2.4 * s)
-      this.dr.line(stX, by - 2.0 * s, tipX, tipY, 0x7b5638, 1.4 * s)
-      this.dr.glow(tipX, tipY - 0.5 * s, (5.5 + swSin * 9.0) * s, sw > 0.0 ? fxCol : 0xb48eff, 0.8)
-      this.dr.disc(tipX, tipY - 0.5 * s, (1.8 + swSin * 1.4) * s, 0xf2e0ff, 1.0)
+      // Mage: swirling purple arcane vortex on cast + staff orb glow
+      const ox: f64 = sx + face * 11.0 * s + atkLungeX * 0.5
+      const oy: f64 = by - 36.0 * s + atkLungeY
+      this.dr.glow(ox, oy, (6.0 + swSin * 11.0) * s, sw > 0.0 ? fxCol : 0xb48eff, 0.78)
+      if (sw > 0.05) {
+        this.dr.vortex(sx + face * 16.0 * s, by - 34.0 * s, (15.0 + swSin * 9.0) * s, this.nowTime / 150.0, 0xc864ff, 0.9 * sw)
+      }
     } else if (cls === 2) {
-      // Ranger: emerald hood + Recurve Longbow
-      this.dr.ellipse(hx, hy - 2.2 * s, 4.2 * s, 2.4 * s, 0x1e6642, 1.0)
-      const bx: f64 = tx + face * (5.2 + swSin * 2.2) * s
-      const byBow: f64 = by - 10.0 * s
-      this.dr.ellipseRot(bx, byBow, 1.6 * s, 5.8 * s, face * 0.16, 0x3b8c5a, 1.0)
-      const pull: f64 = swSin * 3.2 * s
-      this.dr.lineA(bx - face * 0.7 * s, byBow - 5.0 * s, bx - face * (0.7 * s + pull), byBow, 0xa8ffbe, 1.1, 0.9)
-      this.dr.lineA(bx - face * (0.7 * s + pull), byBow, bx - face * 0.7 * s, byBow + 5.0 * s, 0xa8ffbe, 1.1, 0.9)
-      if (sw > 0.0) {
-        this.dr.lineA(bx - face * pull, byBow, bx + face * 8.5 * s, byBow, 0x4dff88, 2.0 * s, 0.95)
-        this.dr.glow(bx + face * 8.5 * s, byBow, 6.0 * s, 0x4dff88, 0.7 * sw)
+      // Ranger: glowing emerald arrow charge + twin streaks on shot
+      if (sw > 0.05) {
+        const bx: f64 = sx + face * 12.0 * s + atkLungeX * 0.5
+        const byBow: f64 = by - 24.0 * s
+        this.dr.lineA(bx, byBow, bx + face * 18.0 * s, byBow - 3.0 * s, 0x4dff88, 2.6 * s, 0.95 * sw)
+        this.dr.lineA(bx, byBow + 3.0 * s, bx + face * 15.0 * s, byBow + 1.0 * s, 0xa8ffbe, 1.6 * s, 0.85 * sw)
+        this.dr.glow(bx + face * 14.0 * s, byBow - 2.0 * s, 9.0 * s, 0x4dff88, 0.8 * sw)
       }
     } else if (cls === 3) {
-      // Cleric: floating golden halo + Radiant Sun Mace + GOLDEN PROTECTIVE DOME on cast!
-      const haloBob: f64 = Math.sin(this.nowTime / 260.0 + wx) * 0.9 * s
-      this.dr.glowEllipse(hx, hy - 5.5 * s + haloBob, (5.5 + swSin * 4.5) * s, (2.2 + swSin * 1.6) * s, 0xffcc44, 0.7)
-      this.dr.ellipse(hx, hy - 5.5 * s + haloBob, 3.8 * s, 1.1 * s, 0xfff0a0, 0.95)
-      const mx: f64 = tx + face * (4.8 + swSin * 1.2) * s
-      const myTop: f64 = by - (15.0 + swSin * 7.5) * s
-      this.dr.line(mx, by - (6.0 + swSin * 4.0) * s, mx + face * 1.5 * s, myTop, 0xd6b060, 1.8 * s)
-      this.dr.glow(mx + face * 1.6 * s, myTop - 0.5 * s, (4.5 + swSin * 8.0) * s, 0xffaa22, 0.8)
-      this.dr.disc(mx + face * 1.6 * s, myTop - 0.5 * s, (2.2 + swSin * 0.8) * s, 0xfff5c2, 1.0)
-      if (sw > 0.0) {
-        // Golden translucent protective dome bubble (straight from the reference!)
-        this.dr.glow(sx, by - 10.0 * s, 21.0 * s, 0xff9911, 0.42 * sw)
-        this.dr.disc(sx, by - 10.0 * s, 16.5 * s, 0xffbb33, 0.22 * sw)
-        this.dr.ellipse(sx, by - 16.0 * s, 10.5 * s, 5.0 * s, 0xffe899, 0.25 * sw)
+      // Cleric / Sun-Paladin: translucent golden hexagonal honeycomb shield dome + sun shockwave on smite!
+      const domeA: f64 = sw > 0.05 ? 0.92 * sw : 0.34 + 0.12 * Math.sin(this.nowTime / 360.0 + wx)
+      const domeBase: f64 = sw > 0.05 ? 29.0 + swSin * 7.0 : 24.0
+      const domeR: f64 = domeBase * s
+      this.dr.glow(sx, by - 22.0 * s, domeR * 1.15, 0xff9911, domeA * 0.42)
+      this.dr.dome(sx, by - 22.0 * s, domeR, 0xffc844, domeA)
+      if (sw > 0.05) {
+        this.dr.ring(sx, sy, (16.0 + (1.0 - sw) * 18.0) * s, (6.5 + (1.0 - sw) * 7.0) * s, 0xffe070, 0.8 * sw)
       }
     } else {
-      // Warrior: crested iron helm + shield + glowing Broadsword / Chainsword
-      this.dr.ellipse(hx, hy - 2.0 * s, 3.9 * s, 2.2 * s, 0x7a7e8f, 1.0)
-      this.dr.ellipseRot(hx, hy - 4.8 * s, 1.2 * s, 2.8 * s, 0.0, 0xd9383a, 1.0)
-      this.dr.ellipse(tx - face * 4.8 * s, by - 8.5 * s, 2.6 * s, 4.2 * s, darkOut, 1.0)
-      this.dr.ellipse(tx - face * 4.8 * s, by - 8.5 * s, 2.0 * s, 3.4 * s, 0x8e96a8, 1.0)
-      this.dr.ellipse(tx - face * 4.8 * s, by - 8.5 * s, 1.0 * s, 2.0 * s, 0xc9302c, 1.0)
-      const swAng: f64 = sw > 0.0 ? (-1.35 + (1.0 - sw) * 2.55) * face : -0.45 * face
-      const sx0: f64 = tx + face * 4.2 * s
-      const sy0: f64 = by - 9.0 * s
-      const sx1: f64 = sx0 + Math.cos(swAng - 1.57) * face * 13.5 * s
-      const sy1: f64 = sy0 + Math.sin(swAng - 1.57) * 13.5 * s
-      const swThick: f64 = sw > 0.0 ? 3.0 : 2.1
-      this.dr.line(sx0, sy0, sx1, sy1, darkOut, (swThick + 1.4) * s)
-      this.dr.line(sx0, sy0, sx1, sy1, sw > 0.0 ? fxCol : 0xe2e8f5, swThick * s)
-      if (sw > 0.0) {
-        const prevAng: f64 = swAng - 0.55 * face
-        const sxP: f64 = sx0 + Math.cos(prevAng - 1.57) * face * 12.5 * s
-        const syP: f64 = sy0 + Math.sin(prevAng - 1.57) * 12.5 * s
-        const arcThick: f64 = act >= 2 ? 6.0 : 3.8
-        this.dr.lineA(sxP, syP, sx1, sy1, fxCol, arcThick * s, 0.78 * sw)
-        const gr: f64 = act >= 3 ? 12.0 : 7.0
-        this.dr.glow(sx1, sy1, gr * s, fxCol, 0.65 * sw)
+      // Warrior: wide multi-layer blazing crimson/gold cleave crescent on swing
+      if (sw > 0.05) {
+        const swAng: f64 = (-1.35 + (1.0 - sw) * 2.75) * face
+        const sx0: f64 = sx + face * 8.0 * s + atkLungeX * 0.6
+        const sy0: f64 = by - 24.0 * s + atkLungeY
+        const sx1: f64 = sx0 + Math.cos(swAng - 1.57) * face * 24.0 * s
+        const sy1: f64 = sy0 + Math.sin(swAng - 1.57) * 24.0 * s
+        const prevAng: f64 = swAng - 0.72 * face
+        const sxP: f64 = sx0 + Math.cos(prevAng - 1.57) * face * 21.0 * s
+        const syP: f64 = sy0 + Math.sin(prevAng - 1.57) * 21.0 * s
+        const arcThick: f64 = act >= 2 ? 8.5 : 5.5
+        this.dr.lineA(sxP, syP, sx1, sy1, fxCol, arcThick * s, 0.9 * sw)
+        this.dr.lineA(sxP, syP, sx1, sy1, 0xfff0b0, (arcThick * 0.42) * s, 0.85 * sw)
+        const gr: f64 = act >= 3 ? 16.0 : 10.0
+        this.dr.glow(sx1, sy1, gr * s, fxCol, 0.82 * sw)
       }
     }
 
@@ -1481,16 +1667,16 @@ class GameState {
     const q: i32 = (fl >> 3) & 3
     if (!isSelf && q < 3 && depth < 700.0) {
       const bx: f64 = sx - 7.0 * s
-      const byBar: f64 = by - 25.0 * s
+      const byBar: f64 = by - 42.0 * s
       const bw: f64 = 14.0 * s
       this.dr.rect(bx, byBar, bx + bw, byBar + 3.0, 0x000000, RASTER_SOLID)
       this.dr.rect(bx, byBar, bx + bw * toF64(q + 1) / 4.0, byBar + 3.0, q === 0 ? 0xe0452b : 0xffb347, RASTER_SOLID)
     }
     if (isSelf) {
-      this.dr.textCenter(sx, by - 31.0 * s, 1, this.myName, 0xffffff)
+      this.dr.textCenter(sx, by - 50.0 * s, 1, this.myName, 0xffffff)
       if (this.nowTime < this.myCastUntil && this.myCastText.length > 0) {
         const ca: f64 = fmin(1.0, (this.myCastUntil - this.nowTime) / 220.0)
-        this.dr.textCenterA(sx, by - 40.0 * s - (1.0 - ca) * 8.0, 1.0, this.myCastText, fxCol, ca)
+        this.dr.textCenterA(sx, by - 60.0 * s - (1.0 - ca) * 8.0, 1.0, this.myCastText, fxCol, ca)
       }
     }
   }
@@ -1541,138 +1727,138 @@ class GameState {
     const sqX: f64 = 1.0 + breath * 0.04 + hitSquash + collapse * 0.25
     const sqY: f64 = 1.0 - breath * 0.04 - hitSquash - collapse * 0.45
 
-    let armorCol: i32 = dead ? 0x3b3842 : rage ? 0x5c2b26 : rasterMix(0x3a3644, bossColor(this.bossKind), 0.32)
-    let coreCol: i32 = dead ? 0x4c4855 : rage ? 0xff4500 : bossColor(this.bossKind)
+    // Tint for dead / enraged / hit-flash feedback over the full-color pixel-art boss sprite
+    let tint: i32 = dead ? 0x6b6878 : rage ? 0xffb8a0 : 0xffffff
     if (this.bossHitFlash > 0.02 && !dead) {
-      armorCol = rasterMix(armorCol, 0xffffff, this.bossHitFlash * 0.65)
-      coreCol = rasterMix(coreCol, 0xffffff, this.bossHitFlash * 0.8)
+      tint = rasterMix(tint, 0xffffff, this.bossHitFlash * 0.75)
     }
-    const darkOut: i32 = 0x08050c
-    const trimCol: i32 = dead ? 0x4c4855 : rasterMix(armorCol, 0xffffff, 0.24)
     const arch: i32 = this.bossKind % 6
     const by: f64 = sy + bob
-    const armWag: f64 = dead ? 0.0 : Math.sin(this.nowTime / (rage ? 130.0 : 240.0)) * 5.0 * s
+    const hasSpr: boolean = this.dr.hasSprites()
+    const baseBossSz: f64 = hasSpr ? 142.0 : 112.0
+    const sprSize: f64 = baseBossSz * s
+    const sprW: f64 = sprSize * sqX
+    const sprH: f64 = sprSize * sqY
+
+    if (hasSpr) {
+      // Nano Banana 128x128 Raid Bosses (row y=256 of Texture 0): 0=Titan, 1=Crab, 2=Dragon, 3=Lich
+      // Archetype-specific fluid animations: Titan hammer-slam cycle, Crab scuttle, Dragon wingbeat, Lich levitation!
+      const slot: i32 = arch === 2 ? 1 : arch === 5 ? 2 : arch === 3 ? 3 : 0
+      const rageJitter: f64 = rage ? Math.sin(this.nowTime / 28.0) * 1.6 * s : 0.0
+      const hitJolt: f64 = this.bossHitFlash * -5.0 * s
+      let bossRot: f64 = 0.0
+      let bossOffX: f64 = rageJitter
+      let bossOffY: f64 = hitJolt
+      let bSqX: f64 = sqX
+      let bSqY: f64 = sqY
+      if (!dead) {
+        if (slot === 0) {
+          // Titan: periodic heavy warhammer slam cycle every ~2.4s (raise -> slam -> shockwave!)
+          const cyc: f64 = (this.nowTime % 2400.0) / 2400.0
+          if (cyc < 0.22) {
+            const k: f64 = cyc / 0.22
+            bossRot = -0.1 * k
+            bossOffY = bossOffY - 7.0 * k * s
+            bSqY = bSqY + 0.07 * k
+            bSqX = bSqX - 0.04 * k
+          } else if (cyc < 0.34) {
+            const k: f64 = (cyc - 0.22) / 0.12
+            bossRot = -0.1 + 0.18 * k
+            bossOffY = bossOffY - 7.0 * (1.0 - k) * s + 4.0 * k * s
+            bSqY = bSqY - 0.1 * k
+            bSqX = bSqX + 0.1 * k
+          } else if (cyc < 0.56) {
+            const k: f64 = (cyc - 0.34) / 0.22
+            bossRot = 0.08 * (1.0 - k)
+            // Expanding molten shockwave ring on hammer impact
+            this.dr.ring(sx + 6.0 * s, sy + 2.0 * s, (26.0 + k * 42.0) * s, (10.0 + k * 16.0) * s, 0xff7a1a, 0.72 * (1.0 - k))
+          }
+        } else if (slot === 1) {
+          // Lava Leviathan Crab: menacing side-to-side scuttle & pincer snap squash
+          const sc: f64 = Math.sin(this.nowTime / 210.0)
+          bossOffX = bossOffX + sc * 5.0 * s
+          bossRot = sc * 0.055
+          bSqX = bSqX + Math.abs(sc) * 0.05
+        } else if (slot === 2) {
+          // Obsidian Void Dragon: rhythmic wingbeat hover & wingspan stretch
+          const wb: f64 = Math.sin(this.nowTime / 240.0)
+          bossOffY = bossOffY - 12.0 * s + wb * 8.0 * s
+          bSqX = bSqX + wb * 0.08
+          bSqY = bSqY - wb * 0.05
+        } else {
+          // Spectral Void Lich: smooth eerie levitation & sway
+          const lv: f64 = Math.sin(this.nowTime / 360.0)
+          bossOffY = bossOffY - 14.0 * s + lv * 6.0 * s
+          bossRot = Math.cos(this.nowTime / 480.0) * 0.045
+          this.dr.glow(sx + bossOffX, by + bossOffY - 50.0 * s, 48.0 * s, 0x9b4dff, 0.42)
+        }
+      }
+      this.dr.sprite(slot * 128, 256, 128, 128, sx + bossOffX, by + bossOffY + 8.0 * s, sprSize * bSqX, sprSize * bSqY, 0.5, 0.95, bossRot, tint, alpha)
+      if (!dead && slot === 0) {
+        const cp: f64 = 0.72 + 0.28 * Math.sin(this.nowTime / 190.0)
+        this.dr.glow(sx + bossOffX + 2.0 * s, by + bossOffY - 78.0 * s, 22.0 * s * cp, 0xff6a14, 0.45)
+        this.dr.vortex(sx + bossOffX - 38.0 * s, by + bossOffY - 94.0 * s, 14.0 * s, this.nowTime / 240.0, 0xc864ff, 0.72)
+      } else if (!dead && slot === 3) {
+        for (let k: i32 = 0; k < 3; k++) {
+          const oa: f64 = this.nowTime / 420.0 + toF64(k) * 2.094
+          const ox: f64 = sx + bossOffX + Math.cos(oa) * 44.0 * s
+          const oy: f64 = by + bossOffY - 46.0 * s + Math.sin(oa) * 14.0 * s
+          this.dr.vortex(ox, oy, 11.0 * s, -this.nowTime / 200.0, 0xc864ff, 0.85)
+        }
+      }
+      return
+    }
 
     if (arch === 2) {
-      // Armored Mega Crab: dark-outlined shell, glowing vents, snapping dual pincers, stalk eyes
-      for (let leg: i32 = 0; leg < 3; leg++) {
-        const ly: f64 = sy - toF64(leg) * 4.5 * s
-        const lw: f64 = dead ? 0.0 : Math.sin(this.nowTime / 140.0 + toF64(leg) * 1.8) * 3.0 * s
-        this.dr.lineA(sx - 18.0 * s, by - 18.0 * s, sx - (34.0 + toF64(leg) * 3.0) * s, ly - lw, darkOut, 5.2 * s, alpha)
-        this.dr.lineA(sx + 18.0 * s, by - 18.0 * s, sx + (34.0 + toF64(leg) * 3.0) * s, ly + lw, darkOut, 5.2 * s, alpha)
-        this.dr.lineA(sx - 18.0 * s, by - 18.0 * s, sx - (34.0 + toF64(leg) * 3.0) * s, ly - lw, armorCol, 3.0 * s, alpha)
-        this.dr.lineA(sx + 18.0 * s, by - 18.0 * s, sx + (34.0 + toF64(leg) * 3.0) * s, ly + lw, armorCol, 3.0 * s, alpha)
-      }
-      this.dr.ellipse(sx, by - 26.0 * s, 30.0 * s * sqX, 20.0 * s * sqY, darkOut, alpha)
-      this.dr.ellipse(sx, by - 26.0 * s, 27.5 * s * sqX, 17.5 * s * sqY, armorCol, alpha)
-      this.dr.ellipse(sx - 5.0 * s, by - 32.0 * s, 14.0 * s * sqX, 7.0 * s * sqY, trimCol, alpha * 0.7)
-      this.dr.ellipseRot(sx - 32.0 * s, by - 38.0 * s + armWag, 11.5 * s, 7.5 * s, -0.4, darkOut, alpha)
-      this.dr.ellipseRot(sx + 32.0 * s, by - 38.0 * s - armWag, 11.5 * s, 7.5 * s, 0.4, darkOut, alpha)
-      this.dr.ellipseRot(sx - 32.0 * s, by - 38.0 * s + armWag, 9.5 * s, 5.8 * s, -0.4, coreCol, alpha)
-      this.dr.ellipseRot(sx + 32.0 * s, by - 38.0 * s - armWag, 9.5 * s, 5.8 * s, 0.4, coreCol, alpha)
+      // Armored Lava Leviathan Crab
+      this.dr.sprite(SPR_CRAB_X, SPR_CRAB_Y, 128, 128, sx, by + 10.0 * s, sprW, sprH, 0.5, 0.94, 0.0, tint, alpha)
       if (!dead) {
-        this.dr.glow(sx - 11.0 * s, by - 52.0 * s, 8.0 * s, 0xffaa22, 0.85)
-        this.dr.glow(sx + 11.0 * s, by - 52.0 * s, 8.0 * s, 0xffaa22, 0.85)
-        this.dr.disc(sx - 11.0 * s, by - 52.0 * s, 3.0 * s, 0xffffff, 1.0)
-        this.dr.disc(sx + 11.0 * s, by - 52.0 * s, 3.0 * s, 0xffffff, 1.0)
+        this.dr.glow(sx, by - 40.0 * s, 26.0 * s, 0xff5a14, 0.35)
       }
     } else if (arch === 3) {
-      // Spectral Void Phantom: dark-outlined hooded cloak, orbiting void orbs, glowing eyes
-      const floatY: f64 = by - 12.0 * s
-      this.dr.glow(sx, floatY - 36.0 * s, 38.0 * s, coreCol, dead ? 0.1 : 0.38)
-      this.dr.ellipse(sx, floatY - 28.0 * s, 22.0 * s * sqX, 28.0 * s * sqY, darkOut, alpha * 0.92)
-      this.dr.ellipse(sx, floatY - 28.0 * s, 19.0 * s * sqX, 25.0 * s * sqY, armorCol, alpha * 0.92)
-      this.dr.ellipse(sx, floatY - 46.0 * s, 16.0 * s * sqX, 16.0 * s * sqY, darkOut, alpha)
-      this.dr.ellipse(sx, floatY - 46.0 * s, 13.5 * s * sqX, 13.5 * s * sqY, coreCol, alpha * 0.9)
+      // Spectral Void Lich
+      const floatY: f64 = by - 10.0 * s
+      this.dr.glow(sx, floatY - 42.0 * s, 44.0 * s, 0x9b4dff, dead ? 0.1 : 0.4)
+      this.dr.sprite(SPR_LICH_X, SPR_LICH_Y, 128, 128, sx, floatY + 6.0 * s, sprW, sprH, 0.5, 0.94, 0.0, tint, alpha)
       if (!dead) {
         for (let k: i32 = 0; k < 3; k++) {
           const oa: f64 = this.nowTime / 420.0 + toF64(k) * 2.094
-          const ox: f64 = sx + Math.cos(oa) * 34.0 * s
-          const oy: f64 = floatY - 32.0 * s + Math.sin(oa) * 12.0 * s
-          this.dr.glow(ox, oy, 8.0 * s, 0xc864ff, 0.8)
-          this.dr.disc(ox, oy, 3.0 * s, 0xffffff, 0.98)
+          const ox: f64 = sx + Math.cos(oa) * 38.0 * s
+          const oy: f64 = floatY - 40.0 * s + Math.sin(oa) * 14.0 * s
+          this.dr.vortex(ox, oy, 11.0 * s, -this.nowTime / 200.0, 0xc864ff, 0.85)
         }
-        this.dr.glow(sx - 5.0 * s, floatY - 48.0 * s, 8.0 * s, 0xff66ff, 0.9)
-        this.dr.glow(sx + 5.0 * s, floatY - 48.0 * s, 8.0 * s, 0xff66ff, 0.9)
-        this.dr.disc(sx - 5.0 * s, floatY - 48.0 * s, 2.6 * s, 0xffffff, 1.0)
-        this.dr.disc(sx + 5.0 * s, floatY - 48.0 * s, 2.6 * s, 0xffffff, 1.0)
       }
     } else if (arch === 5) {
-      // Void Dragon: dark-outlined flapping wings, glowing molten chest, horned crest
-      const flap: f64 = dead ? -14.0 * s : Math.sin(this.nowTime / (rage ? 120.0 : 210.0)) * 16.0 * s
-      this.dr.ellipseRot(sx - 30.0 * s, by - 46.0 * s + flap * 0.5, 22.0 * s, 10.5 * s, -0.35 + flap * 0.015, darkOut, alpha)
-      this.dr.ellipseRot(sx + 30.0 * s, by - 46.0 * s + flap * 0.5, 22.0 * s, 10.5 * s, 0.35 - flap * 0.015, darkOut, alpha)
-      this.dr.ellipseRot(sx - 30.0 * s, by - 46.0 * s + flap * 0.5, 19.0 * s, 8.5 * s, -0.35 + flap * 0.015, armorCol, alpha)
-      this.dr.ellipseRot(sx + 30.0 * s, by - 46.0 * s + flap * 0.5, 19.0 * s, 8.5 * s, 0.35 - flap * 0.015, armorCol, alpha)
-      this.dr.ellipse(sx, by - 34.0 * s, 21.0 * s * sqX, 24.0 * s * sqY, darkOut, alpha)
-      this.dr.ellipse(sx, by - 34.0 * s, 18.5 * s * sqX, 21.5 * s * sqY, armorCol, alpha)
-      this.dr.disc(sx, by - 58.0 * s, 14.0 * s * sqX, darkOut, alpha)
-      this.dr.disc(sx, by - 58.0 * s, 12.0 * s * sqX, trimCol, alpha)
-      this.dr.lineA(sx - 7.0 * s, by - 66.0 * s, sx - 21.0 * s, by - 84.0 * s, 0xf4ead2, 3.8 * s, alpha)
-      this.dr.lineA(sx + 7.0 * s, by - 66.0 * s, sx + 21.0 * s, by - 84.0 * s, 0xf4ead2, 3.8 * s, alpha)
+      // Void Dragon
+      this.dr.sprite(SPR_DRAGON_X, SPR_DRAGON_Y, 128, 128, sx, by + 8.0 * s, sprW * 1.08, sprH * 1.08, 0.5, 0.94, 0.0, tint, alpha)
       if (!dead) {
-        this.dr.glow(sx, by - 35.0 * s, 14.0 * s, 0xff6a1a, 0.8)
-        this.dr.glow(sx - 4.5 * s, by - 59.0 * s, 7.5 * s, 0xffaa22, 0.85)
-        this.dr.glow(sx + 4.5 * s, by - 59.0 * s, 7.5 * s, 0xffaa22, 0.85)
-        this.dr.disc(sx - 4.5 * s, by - 59.0 * s, 2.5 * s, 0xffffff, 1.0)
-        this.dr.disc(sx + 4.5 * s, by - 59.0 * s, 2.5 * s, 0xffffff, 1.0)
+        this.dr.glow(sx, by - 42.0 * s, 20.0 * s, 0xff6a14, 0.55)
       }
     } else {
-      // Void-Breaker Titan (0, 1, 4): massive armored colossus, back flame vents, glowing molten chest core, giant warhammer!
+      // Void-Breaker Titan (0, 1, 4): high-detail pixel-art colossus + articulated Giant Molten Warhammer!
       if (!dead) {
-        // Back exhaust flame vents
-        const flH: f64 = (10.0 + 4.0 * Math.sin(this.nowTime / 85.0)) * s
-        this.dr.glow(sx - 12.0 * s, by - 72.0 * s, flH, 0xff5a14, 0.78)
-        this.dr.glow(sx + 12.0 * s, by - 72.0 * s, flH, 0xff5a14, 0.78)
-        this.dr.lineA(sx - 11.0 * s, by - 58.0 * s, sx - 15.0 * s, by - 72.0 * s, darkOut, 5.0 * s, alpha)
-        this.dr.lineA(sx + 11.0 * s, by - 58.0 * s, sx + 15.0 * s, by - 72.0 * s, darkOut, 5.0 * s, alpha)
+        // Dynamic exhaust flame pulse behind twin stacks
+        const flH: f64 = (15.0 + 5.0 * Math.sin(this.nowTime / 80.0)) * s
+        this.dr.glow(sx - 25.0 * s, by - 96.0 * s, flH, 0xff5a14, 0.72)
+        this.dr.glow(sx + 25.0 * s, by - 96.0 * s, flH, 0xff5a14, 0.72)
       }
-      // Heavy armored legs
-      this.dr.ellipse(sx - 13.0 * s, sy - 11.0 * s, 8.5 * s, 13.0 * s, darkOut, alpha)
-      this.dr.ellipse(sx + 13.0 * s, sy - 11.0 * s, 8.5 * s, 13.0 * s, darkOut, alpha)
-      this.dr.ellipse(sx - 13.0 * s, sy - 11.0 * s, 6.5 * s, 11.0 * s, armorCol, alpha)
-      this.dr.ellipse(sx + 13.0 * s, sy - 11.0 * s, 6.5 * s, 11.0 * s, armorCol, alpha)
-      // Massive torso + glowing molten furnace core
-      this.dr.ellipse(sx, by - 40.0 * s, 26.0 * s * sqX, 24.0 * s * sqY, darkOut, alpha)
-      this.dr.ellipse(sx, by - 40.0 * s, 23.0 * s * sqX, 21.0 * s * sqY, armorCol, alpha)
+      this.dr.sprite(SPR_TITAN_X, SPR_TITAN_Y, 128, 128, sx, by + 8.0 * s, sprW, sprH, 0.5, 0.95, 0.0, tint, alpha)
       if (!dead) {
-        this.dr.glow(sx, by - 38.0 * s, 15.0 * s, 0xff6a14, 0.85)
-        this.dr.ellipse(sx, by - 38.0 * s, 6.0 * s, 9.0 * s, 0xffcf5a, 0.95)
+        // Live pulsing chest furnace glow + spinning void shoulder portal
+        const cp: f64 = 0.72 + 0.28 * Math.sin(this.nowTime / 190.0)
+        this.dr.glow(sx, by - 46.0 * s, 20.0 * s * cp, 0xff6a14, 0.65)
+        this.dr.vortex(sx + 29.0 * s, by - 64.0 * s, 12.0 * s, this.nowTime / 240.0, 0xc864ff, 0.82)
       }
-      // Huge armored shoulder pauldrons (right shoulder has a glowing purple void portal!)
-      this.dr.disc(sx - 25.0 * s, by - 52.0 * s, 13.5 * s, darkOut, alpha)
-      this.dr.disc(sx + 25.0 * s, by - 52.0 * s, 13.5 * s, darkOut, alpha)
-      this.dr.disc(sx - 25.0 * s, by - 52.0 * s, 11.2 * s, trimCol, alpha)
-      this.dr.disc(sx + 25.0 * s, by - 52.0 * s, 11.2 * s, trimCol, alpha)
+      // Articulated Giant Molten Warhammer slamming into the arena floor!
+      const slamWave: f64 = dead ? 0.0 : Math.sin(this.nowTime / (rage ? 150.0 : 280.0))
+      const hamX: f64 = sx - 38.0 * s
+      const hamY: f64 = by - 2.0 * s + slamWave * 6.0 * s
+      const hamRot: f64 = -0.18 + slamWave * 0.14
       if (!dead) {
-        this.dr.glow(sx + 25.0 * s, by - 52.0 * s, 9.5 * s, 0x9b4dff, 0.85)
-        this.dr.disc(sx + 25.0 * s, by - 52.0 * s, 4.5 * s, 0x2a0f4d, 0.95)
+        this.dr.glowEllipse(hamX - 4.0 * s, sy + 2.0 * s, 26.0 * s, 10.0 * s, 0xff5a14, 0.55)
+        this.dr.ring(hamX - 4.0 * s, sy + 2.0 * s, 20.0 * s, 8.0 * s, 0xffaa22, 0.5)
       }
-      // Armored arms + GIANT MOLTEN WARHAMMER on left hand!
-      this.dr.ellipseRot(sx + 29.0 * s, by - 32.0 * s - armWag, 8.5 * s, 13.5 * s, -0.2, darkOut, alpha)
-      this.dr.ellipseRot(sx + 29.0 * s, by - 32.0 * s - armWag, 6.8 * s, 11.5 * s, -0.2, armorCol, alpha)
-      // Warhammer shaft & massive head slamming down
-      const hxW: f64 = sx - 36.0 * s
-      const hyW: f64 = sy - 14.0 * s + armWag * 0.6
-      this.dr.lineA(sx - 24.0 * s, by - 36.0 * s, hxW, hyW, darkOut, 5.5 * s, alpha)
-      this.dr.lineA(sx - 24.0 * s, by - 36.0 * s, hxW, hyW, 0x6c6578, 3.0 * s, alpha)
-      this.dr.ellipse(hxW, hyW, 13.5 * s, 15.5 * s, darkOut, alpha)
-      this.dr.ellipse(hxW, hyW, 11.0 * s, 13.0 * s, armorCol, alpha)
-      if (!dead) {
-        this.dr.glow(hxW, hyW + 8.0 * s, 14.0 * s, 0xff5a14, 0.72)
-        this.dr.rect(hxW - 8.0 * s, hyW + 6.0 * s, hxW + 8.0 * s, hyW + 10.0 * s, 0xffaa22, RASTER_SOLID)
-      }
-      // Horned Titan helmet + glowing molten eyes
-      this.dr.disc(sx, by - 62.0 * s, 12.5 * s * sqX, darkOut, alpha)
-      this.dr.disc(sx, by - 62.0 * s, 10.5 * s * sqX, trimCol, alpha)
-      this.dr.lineA(sx - 7.0 * s, by - 69.0 * s, sx - 16.0 * s, by - 82.0 * s, 0xd8d0c5, 3.8 * s, alpha)
-      this.dr.lineA(sx + 7.0 * s, by - 69.0 * s, sx + 16.0 * s, by - 82.0 * s, 0xd8d0c5, 3.8 * s, alpha)
-      if (!dead) {
-        this.dr.glow(sx - 4.0 * s, by - 63.0 * s, 6.5 * s, 0xff7a14, 0.9)
-        this.dr.glow(sx + 4.0 * s, by - 63.0 * s, 6.5 * s, 0xff7a14, 0.9)
-        this.dr.disc(sx - 4.0 * s, by - 63.0 * s, 2.2 * s, 0xfff0b0, 1.0)
-        this.dr.disc(sx + 4.0 * s, by - 63.0 * s, 2.2 * s, 0xfff0b0, 1.0)
-      }
+      this.dr.sprite(SPR_HAMMER_X, SPR_HAMMER_Y, 64, 96, hamX, hamY, 52.0 * s, 78.0 * s, 0.5, 0.92, hamRot, tint, alpha)
     }
   }
 
@@ -1809,9 +1995,13 @@ class GameState {
       const rage: boolean = (this.bossFlags & 4) !== 0 && this.bossAlive
       this.dr.textCenterI(this.vw / 2, 8, 2, bossName(this.bossKind), rage ? 0xff9a3c : 0xf2e8ff)
       this.dr.textCenterI(this.vw / 2, 26, 1, bossTitle(this.bossKind), 0x9a93b5)
-      // Ornate dark-iron outer frame + bevel
+      // Ornate dark-iron outer frame + horned end-caps + metallic bevel
+      this.dr.rectI(bx - 12, 41, bx - 4, 53, 0x09070d, RASTER_SOLID)
+      this.dr.rectI(bx - 10, 43, bx - 4, 51, 0x5c546b, RASTER_SOLID)
+      this.dr.rectI(bx + bw + 4, 41, bx + bw + 12, 53, 0x09070d, RASTER_SOLID)
+      this.dr.rectI(bx + bw + 4, 43, bx + bw + 10, 51, 0x5c546b, RASTER_SOLID)
       this.dr.rectI(bx - 6, 37, bx + bw + 6, 57, 0x09070d, RASTER_SOLID)
-      this.dr.rectI(bx - 4, 39, bx + bw + 4, 55, 0x3b3545, RASTER_SOLID)
+      this.dr.rectI(bx - 4, 39, bx + bw + 4, 55, 0x453e52, RASTER_SOLID)
       this.dr.rectI(bx - 2, 41, bx + bw + 2, 53, 0x16111c, RASTER_SOLID)
       const fillW: i32 = this.bossAlive ? bw * this.bossHpPm / 1000 : 0
       const barCol: i32 = rage ? 0xff5a14 : 0xc92a38
@@ -1821,20 +2011,42 @@ class GameState {
       // Phase notches at 33% and 66%
       this.dr.rectI(bx + bw / 3, 41, bx + bw / 3 + 2, 53, 0x09070d, RASTER_SOLID)
       this.dr.rectI(bx + (bw * 2) / 3, 41, bx + (bw * 2) / 3 + 2, 53, 0x09070d, RASTER_SOLID)
+      // Raid/boss status icon strip centered under HP bar
+      for (let ic: i32 = 0; ic < 4; ic++) {
+        const ix: i32 = this.vw / 2 - 42 + ic * 22
+        this.dr.rectI(ix - 1, 59, ix + 17, 77, 0x09070d, RASTER_SOLID)
+        this.dr.sprite(SPR_ICON_X + ic * 32, SPR_ICON_Y, 32, 32, toF64(ix), 60.0, 16.0, 16.0, 0.0, 0.0, 0.0, 0xffffff, 0.95)
+      }
       const secsLeft: i32 = this.bossEnd > this.tick ? (this.bossEnd - this.tick) / 20 : 0
       const pct: i32 = this.bossAlive ? this.bossHpPm / 10 : 0
-      this.dr.textI(bx, 60, 1, this.bossAlive ? `${pct}% HP` : this.bossOver === 0 ? "DEFEATED" : "ESCAPED", 0xc8c0dc)
+      this.dr.textI(bx, 61, 1, this.bossAlive ? `${pct}% HP` : this.bossOver === 0 ? "DEFEATED" : "ESCAPED", 0xc8c0dc)
       const tStr: string = `${secsLeft}S`
-      this.dr.textI(bx + bw - this.dr.textWidth(tStr, 1), 60, 1, tStr, 0xc8c0dc)
+      this.dr.textI(bx + bw - this.dr.textWidth(tStr, 1), 61, 1, tStr, 0xc8c0dc)
     }
 
-    // 2. Top-Right Framed Minimap (matching dark-fantasy ARPG layout, with view cone!)
+    // 2. Top-Right Framed Continent Minimap (biome-tinted 8x8 realm grid + boss + view cone!)
     const ms: i32 = 104
     const mx: i32 = this.vw - ms - 12
     const my: i32 = 12
     this.dr.rectI(mx - 4, my - 4, mx + ms + 4, my + ms + 4, 0x09070d, RASTER_SOLID)
     this.dr.rectI(mx - 2, my - 2, mx + ms + 2, my + ms + 2, 0x4a4058, RASTER_SOLID)
-    this.dr.rectI(mx, my, mx + ms, my + ms, 0x100c16, 235)
+    const mcell: i32 = ms / 8
+    for (let gy: i32 = 0; gy < 8; gy++) {
+      for (let gx: i32 = 0; gx < 8; gx++) {
+        const mb: i32 = biomeAt((toF64(gx) + 0.5) * 1250.0, (toF64(gy) + 0.5) * 1250.0)
+        this.dr.rectI(mx + gx * mcell, my + gy * mcell, mx + (gx + 1) * mcell, my + (gy + 1) * mcell, biomeMapCol(mb), 240)
+      }
+    }
+    // Current biome name tucked neatly below the minimap
+    const curB: i32 = biomeAt(this.myVX, this.myVY)
+    this.dr.textCenterI(mx + ms / 2, my + ms + 8, 1, biomeName(curB), biomeAccent(curB))
+
+    // WoW-style Zone Entry Toast when crossing into a new realm
+    if (this.nowTime < this.zoneBannerUntil && this.nowTime >= this.bannerUntil) {
+      const rem: f64 = (this.zoneBannerUntil - this.nowTime) / 3200.0
+      const za: f64 = rem > 0.82 ? (1.0 - rem) / 0.18 : rem < 0.25 ? rem / 0.25 : 1.0
+      this.dr.textCenterA(toF64(this.vw) * 0.5, 92.0, 2.0, biomeName(curB), biomeAccent(curB), za)
+    }
     const sc: f64 = toF64(ms) / 10000.0
     if (this.hasHot) {
       this.dr.disc(toF64(mx) + this.hotX * sc, toF64(my) + this.hotY * sc, 4.0, 0xffcf5a, 0.45)
@@ -1853,17 +2065,24 @@ class GameState {
     this.dr.lineA(pmx, pmy, pmx + this.camFwdX * 10.0, pmy + this.camFwdY * 10.0, 0x4dff88, 1.5, 0.85)
     this.dr.disc(pmx, pmy, 2.5, 0xffcf5a, 1.0)
 
-    // 3. Bottom-Center Ornate Action Bar (HP + Class Skill Slot + Rush + Stats)
-    const abW: i32 = 340
+    // 3. Bottom-Center Ornate Action Bar (Class Skill Icon + HP + Cooldown + Rush + Stats)
+    const abW: i32 = 382
     const abX: i32 = this.vw / 2 - abW / 2
     const abY: i32 = this.vh - 54
-    this.dr.rectI(abX - 4, abY - 4, abX + abW + 4, this.vh - 6, 0x09070d, 230)
-    this.dr.rectI(abX - 2, abY - 2, abX + abW + 2, this.vh - 8, 0x3b3545, 220)
-    this.dr.rectI(abX, abY, abX + abW, this.vh - 10, 0x14101a, 240)
+    this.dr.rectI(abX - 4, abY - 4, abX + abW + 4, this.vh - 6, 0x09070d, 235)
+    this.dr.rectI(abX - 2, abY - 2, abX + abW + 2, this.vh - 8, 0x4a4259, 225)
+    this.dr.rectI(abX, abY, abX + abW, this.vh - 10, 0x14101a, 245)
 
-    // HP Bar (left half of action bar)
-    const hpW: i32 = 158
-    const hpX: i32 = abX + 6
+    // Forged Class Skill Icon slot on the left
+    const cdFrac: f64 = fmin(1.0, (this.nowTime - this.lastUseMs) / 1000.0)
+    const icX: i32 = abX + 6
+    const icY: i32 = abY + 5
+    this.dr.rectI(icX - 2, icY - 2, icX + 34, icY + 34, cdFrac >= 1.0 ? classColor(this.myCls) : 0x3b3545, RASTER_SOLID)
+    this.dr.sprite(SPR_ICON_X + this.myCls * 32, SPR_ICON_Y, 32, 32, toF64(icX), toF64(icY), 32.0, 32.0, 0.0, 0.0, 0.0, 0xffffff, cdFrac >= 1.0 ? 1.0 : 0.55)
+
+    // HP Bar
+    const hpW: i32 = 160
+    const hpX: i32 = abX + 46
     const hpY: i32 = abY + 6
     const ghostSecs: i32 = this.myReviveAt > this.tick ? (this.myReviveAt - this.tick) / 20 : 0
     this.dr.rectI(hpX - 1, hpY - 1, hpX + hpW + 1, hpY + 13, 0x08060c, RASTER_SOLID)
@@ -1871,16 +2090,15 @@ class GameState {
     this.dr.rectI(hpX, hpY, hpX + hpW * this.myHp / HP_MAX, hpY + 12, this.myHp <= 35 ? 0xd93829 : 0xc92a38, RASTER_SOLID)
     this.dr.textCenterI(hpX + hpW / 2, hpY + 2, 1, this.myHp > 0 ? `HP ${this.myHp}/${HP_MAX}` : `GHOST ${ghostSecs}S`, 0xffffff)
 
-    // Cooldown / Glory Bar (right half of action bar)
-    const cdW: i32 = 158
+    // Cooldown / Attack Bar
+    const cdW: i32 = 162
     const cdX: i32 = abX + abW - cdW - 6
-    const cdFrac: f64 = fmin(1.0, (this.nowTime - this.lastUseMs) / 1000.0)
     this.dr.rectI(cdX - 1, hpY - 1, cdX + cdW + 1, hpY + 13, 0x08060c, RASTER_SOLID)
     this.dr.rectI(cdX, hpY, cdX + cdW, hpY + 12, 0x1a1e2e, RASTER_SOLID)
     this.dr.rectI(cdX, hpY, cdX + toI32(toF64(cdW) * cdFrac), hpY + 12, cdFrac >= 1.0 ? classColor(this.myCls) : 0x3b4a6e, RASTER_SOLID)
     this.dr.textCenterI(cdX + cdW / 2, hpY + 2, 1, `[SPACE] ${classAttackName(this.myCls)}`, 0xffffff)
 
-    // Bottom row of action bar: Glory, DMG, Kills, Class, Rush status
+    // Bottom row of action bar: Glory, DMG, Kills, Rush/Chat status
     this.dr.textI(hpX, abY + 24, 1, `GLORY ${this.myGlory}  DMG ${this.myFightDmg}  KILLS ${this.myKills}`, 0xffcf5a)
     const rushStr: string = this.autoRun ? "[F: RUSH ON]" : "[F: RUSH] [ENTER: CHAT]"
     this.dr.textI(abX + abW - 6 - this.dr.textWidth(rushStr, 1), abY + 24, 1, rushStr, this.autoRun ? 0x4dff88 : 0x9a93b5)

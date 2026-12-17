@@ -7,9 +7,10 @@
 import { Camera2D, Sprite, SpriteBatch } from "nish/gfx/sprite"
 import { gfxAddTexture } from "nish/gfx/texture"
 import { RASTER_SOLID, rasterDisc, rasterGlow, rasterRect, rasterText, rasterTextWidth } from "nish/raster"
+import { ATLAS_H, ATLAS_W, DOME_X, paintAllArt, RING_X, VORTEX_X } from "./art"
 
-const AW: i32 = 512
-const AH: i32 = 128
+const AW: i32 = ATLAS_W
+const AH: i32 = ATLAS_H
 // Regions of the atlas, in texels.
 const WHITE_X: i32 = 0
 const DISC_X: i32 = 8
@@ -25,31 +26,51 @@ const PAD: i32 = 2
 const PER_ROW: i32 = 36
 const FONT_Y: i32 = 72
 
-// The atlas's texture id, set by `drawSetup`.
+// The procedural atlas's texture id, and the external 1024x768 world atlas metadata.
 const ATLAS = new Int32Array(1)
+export const WORLD_W: i32 = 1024
+export const WORLD_H: i32 = 768
+/** [0] = WebGPU texture id for world-atlas.png, [1] = world-atlas ready, [2] = sprites-atlas ready. */
+export const WORLD_META = new Int32Array(3)
 
-/** Makes the atlas texture: call once in `start`, before `runApp`. */
+/** Makes the 512x512 RGBA8 atlas texture: call once in `start`, before `runApp`. */
 export const drawSetup = (): void => {
-  const pix = new Int32Array(AW * AH)
-  rasterRect(pix, AW, AH, WHITE_X, 0, WHITE_X + 6, 6, 0xffffff, RASTER_SOLID)
-  rasterDisc(pix, AW, AH, toF64(DISC_X + BLOB / 2), toF64(BLOB / 2), DISC_R, 0xffffff, 1.0)
-  rasterGlow(pix, AW, AH, toF64(GLOW_X + BLOB / 2), toF64(BLOB / 2), toF64(BLOB / 2) - 1.0, 0xffffff, 1.0)
+  const maskH: i32 = 128
+  const pix = new Int32Array(AW * maskH)
+  rasterRect(pix, AW, maskH, WHITE_X, 0, WHITE_X + 6, 6, 0xffffff, RASTER_SOLID)
+  rasterDisc(pix, AW, maskH, toF64(DISC_X + BLOB / 2), toF64(BLOB / 2), DISC_R, 0xffffff, 1.0)
+  rasterGlow(pix, AW, maskH, toF64(GLOW_X + BLOB / 2), toF64(BLOB / 2), toF64(BLOB / 2) - 1.0, 0xffffff, 1.0)
   for (let c: i32 = 32; c < 127; c++) {
     const i: i32 = c - 32
     const cx: i32 = (i % PER_ROW) * CELL_W + PAD
     const cy: i32 = FONT_Y + (i / PER_ROW) * CELL_H + PAD
-    rasterText(pix, AW, AH, cx, cy, GLYPH_S, String.fromCharCode(c), 0xffffff)
+    rasterText(pix, AW, maskH, cx, cy, GLYPH_S, String.fromCharCode(c), 0xffffff)
   }
-  // White texels whose alpha is the mask's brightness.
-  const rgba: u8[] = []
-  for (let i: i32 = 0; i < AW * AH; i++) {
+  const argb = new Int32Array(AW * AH)
+  // Copy white-mask primitives & font into rows 0..127 as 0xAAFFFFFF
+  for (let i: i32 = 0; i < AW * maskH; i++) {
     const v: i32 = (pix[i] >> 8) & 0xff
-    rgba.push(toU8(255))
-    rgba.push(toU8(255))
-    rgba.push(toU8(255))
-    rgba.push(toU8(v))
+    if (v > 0) {
+      argb[i] = (v << 24) | 0xffffff
+    }
+  }
+  // Paint custom VFX masks (ring, hex dome, void vortex) + full-color pixel-art sprites
+  paintAllArt(argb)
+  const total: i32 = AW * AH
+  const rgba: u8[] = new Array<u8>(total * 4)
+  for (let i: i32 = 0; i < total; i++) {
+    const c: i32 = argb[i]
+    const o: i32 = i * 4
+    rgba[o] = toU8((c >> 16) & 0xff)
+    rgba[o + 1] = toU8((c >> 8) & 0xff)
+    rgba[o + 2] = toU8(c & 0xff)
+    rgba[o + 3] = toU8((c >>> 24) & 0xff)
   }
   ATLAS[0] = gfxAddTexture(rgba, AW, AH)
+  // Reserve the 1024x768 slot for web/world-atlas.png (populated asynchronously by web/index.html)
+  const worldBlank: u8[] = new Array<u8>(WORLD_W * WORLD_H * 4)
+  WORLD_META[0] = gfxAddTexture(worldBlank, WORLD_W, WORLD_H)
+  WORLD_META[1] = 0
 }
 
 const chan = (col: i32, shift: i32): f64 => toF64((col >> shift) & 0xff) / 255.0
@@ -58,6 +79,7 @@ const chan = (col: i32, shift: i32): f64 => toF64((col >> shift) & 0xff) / 255.0
 export class Draw {
   batch: SpriteBatch
   tex: i32
+  worldTex: i32
   advance1: i32
 
   /**
@@ -74,6 +96,7 @@ export class Draw {
     this.batch = new SpriteBatch(cam)
     this.batch.sortByTexture = false
     this.tex = ATLAS[0]
+    this.worldTex = WORLD_META[0]
     this.advance1 = 6
   }
 
@@ -140,6 +163,82 @@ export class Draw {
   /** A soft elliptical halo. */
   glowEllipse(x: f64, y: f64, rx: f64, ry: f64, col: i32, a: f64): void {
     this.quad(GLOW_X, 0, BLOB, BLOB, x, y, 2.0 * rx, 2.0 * ry, 0.5, 0.5, 0.0, col, a)
+  }
+
+  /** A crisp glowing elliptical ring (for rune halos, shockwaves, telegraph rims). */
+  ring(x: f64, y: f64, rx: f64, ry: f64, col: i32, a: f64): void {
+    this.quad(RING_X, 0, BLOB, BLOB, x, y, 2.0 * rx, 2.0 * ry, 0.5, 0.5, 0.0, col, a)
+  }
+
+  /** A translucent hexagonal honeycomb energy shield dome. */
+  dome(x: f64, y: f64, r: f64, col: i32, a: f64): void {
+    this.quad(DOME_X, 0, BLOB, BLOB, x, y, 2.0 * r, 2.0 * r, 0.5, 0.5, 0.0, col, a)
+  }
+
+  /** A rotating swirling arcane void vortex. */
+  vortex(x: f64, y: f64, r: f64, rot: f64, col: i32, a: f64): void {
+    this.quad(VORTEX_X, 0, BLOB, BLOB, x, y, 2.0 * r, 2.0 * r, 0.5, 0.5, rot, col, a)
+  }
+
+  /** Draws a full-color RGBA pixel-art sprite region from the atlas. */
+  sprite(tx: i32, ty: i32, tw: i32, th: i32, x: f64, y: f64, w: f64, h: f64, ox: f64, oy: f64, rot: f64, tint: i32, a: f64): void {
+    this.quad(tx, ty, tw, th, x, y, w, h, ox, oy, rot, tint, a)
+  }
+
+  /** Draws a sprite with optional horizontal flip (for directional turning/strafing). */
+  spriteFlip(tx: i32, ty: i32, tw: i32, th: i32, x: f64, y: f64, w: f64, h: f64, ox: f64, oy: f64, rot: f64, flipX: boolean, tint: i32, a: f64): void {
+    if (!(a > 0.0)) {
+      return
+    }
+    const s = new Sprite(this.tex, w, h)
+    const u0: f64 = toF64(tx) / toF64(AW)
+    const u1: f64 = toF64(tx + tw) / toF64(AW)
+    s.u0 = flipX ? u1 : u0
+    s.u1 = flipX ? u0 : u1
+    s.v0 = toF64(ty) / toF64(AH)
+    s.v1 = toF64(ty + th) / toF64(AH)
+    s.x = x
+    s.y = y
+    s.originX = ox
+    s.originY = oy
+    s.rotation = rot
+    s.r = chan(tint, 16)
+    s.g = chan(tint, 8)
+    s.b = chan(tint, 0)
+    s.a = a > 1.0 ? 1.0 : a
+    this.batch.draw(s)
+  }
+
+  /** True once web/world-atlas.png has been uploaded into WebGPU. */
+  hasWorld(): boolean {
+    return WORLD_META[1] !== 0
+  }
+
+  /** True once web/sprites-atlas.png has been uploaded into rows 128..383 of Texture 0. */
+  hasSprites(): boolean {
+    return WORLD_META[2] !== 0
+  }
+
+  /** Draws a region of the 1024x768 Nano Banana world-atlas.png texture. */
+  worldQuad(tx: i32, ty: i32, tw: i32, th: i32, x: f64, y: f64, w: f64, h: f64, ox: f64, oy: f64, rot: f64, tint: i32, a: f64): void {
+    if (WORLD_META[1] === 0 || !(a > 0.0)) {
+      return
+    }
+    const s = new Sprite(this.worldTex, w, h)
+    s.u0 = toF64(tx) / toF64(WORLD_W)
+    s.v0 = toF64(ty) / toF64(WORLD_H)
+    s.u1 = toF64(tx + tw) / toF64(WORLD_W)
+    s.v1 = toF64(ty + th) / toF64(WORLD_H)
+    s.x = x
+    s.y = y
+    s.originX = ox
+    s.originY = oy
+    s.rotation = rot
+    s.r = chan(tint, 16)
+    s.g = chan(tint, 8)
+    s.b = chan(tint, 0)
+    s.a = a > 1.0 ? 1.0 : a
+    this.batch.draw(s)
   }
 
   /** A line `thick` pixels wide. */
