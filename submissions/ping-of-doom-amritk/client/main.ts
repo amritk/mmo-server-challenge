@@ -1350,24 +1350,25 @@ class GameState {
     }
   }
 
-  // 3D third-person WoW-style camera behind the player looking toward the boss.
+  // Tilted-down (~50 deg) full-screen WoW raid camera behind and above the player looking toward the boss.
+  // Ground fills 100% of the viewport (no fake skybox strip); player stands at lower-center (y = 0.70 * vh).
   horizonY(): f64 {
-    return toF64(this.vh) * 0.28
+    return 0.0
   }
 
   projDepth(wx: f64, wy: f64): f64 {
-    return (wx - this.camPosX) * this.camFwdX + (wy - this.camPosY) * this.camFwdY
+    return (wx - this.myVX) * this.camFwdX + (wy - this.myVY) * this.camFwdY + 460.0
   }
 
   projScale(depth: f64): f64 {
-    const d: f64 = depth < 24.0 ? 24.0 : depth
-    return 520.0 / d
+    const d: f64 = depth < 120.0 ? 120.0 : depth
+    return 460.0 / d
   }
 
   isoX(wx: f64, wy: f64): f64 {
     const depth: f64 = this.projDepth(wx, wy)
-    const lat: f64 = (wx - this.camPosX) * this.camRightX + (wy - this.camPosY) * this.camRightY
-    return toF64(this.vw) * 0.5 + lat * this.projScale(depth) + this.shakeOffX
+    const lat: f64 = (wx - this.myVX) * this.camRightX + (wy - this.myVY) * this.camRightY
+    return toF64(this.vw) * 0.5 + lat * 1.48 * this.projScale(depth) + this.shakeOffX
   }
 
   isoY(wx: f64, wy: f64): f64 {
@@ -1376,7 +1377,8 @@ class GameState {
 
   isoYZ(wx: f64, wy: f64, wz: f64): f64 {
     const depth: f64 = this.projDepth(wx, wy)
-    return this.horizonY() + (110.0 - wz) * this.projScale(depth) * 0.85 + this.shakeOffY
+    const ps: f64 = this.projScale(depth)
+    return toF64(this.vh) * 0.70 - (depth - 460.0) * 1.05 * ps - wz * 1.35 * ps + this.shakeOffY
   }
 
   drawIsoRing(wx: f64, wy: f64, rad: f64, col: i32, thick: f64): void {
@@ -1392,7 +1394,7 @@ class GameState {
       const y0: f64 = wy + Math.sin(a0) * rad
       const x1: f64 = wx + Math.cos(a1) * rad
       const y1: f64 = wy + Math.sin(a1) * rad
-      if (this.projDepth(x0, y0) < 26.0 || this.projDepth(x1, y1) < 26.0) {
+      if (this.projDepth(x0, y0) < 180.0 || this.projDepth(x1, y1) < 180.0) {
         continue
       }
       this.dr.lineA(this.isoX(x0, y0), this.isoY(x0, y0), this.isoX(x1, y1), this.isoY(x1, y1), col, thick, alpha)
@@ -1401,16 +1403,14 @@ class GameState {
 
   drawIsoFill(wx: f64, wy: f64, rad: f64, col: i32, alpha: i32): void {
     const depth: f64 = this.projDepth(wx, wy)
-    if (depth < 35.0) {
+    if (depth < 140.0 || depth > 2400.0) {
       return
     }
     const cx: f64 = this.isoX(wx, wy)
     const cy: f64 = this.isoY(wx, wy)
     const ps: f64 = this.projScale(depth)
-    const rx: f64 = rad * ps
-    const nearD: f64 = depth - rad > 26.0 ? depth - rad : 26.0
-    const farD: f64 = depth + rad
-    const ry: f64 = (this.horizonY() + 110.0 * this.projScale(nearD) * 0.85 - (this.horizonY() + 110.0 * this.projScale(farD) * 0.85)) * 0.5
+    const rx: f64 = rad * 1.48 * ps
+    const ry: f64 = rad * 1.05 * ps * 0.72
     if (cx + rx < -40.0 || cx - rx > toF64(this.vw) + 40.0 || cy + ry < -40.0 || cy - ry > toF64(this.vh) + 40.0) {
       return
     }
@@ -1419,7 +1419,6 @@ class GameState {
 
   // 3-Biome Nano Banana Continent: smooth horizon crossfade, perspective-depth floor blending & dithered 3D props.
   drawGround(): void {
-    const hy: f64 = this.horizonY()
     const vw: f64 = toF64(this.vw)
     const vh: f64 = toF64(this.vh)
     const hasW: boolean = this.dr.hasWorld()
@@ -1441,81 +1440,49 @@ class GameState {
     const hw2: f64 = biomeWeight(hLookX, hLookY, 2)
     const domB: i32 = hw1 >= hw0 && hw1 >= hw2 ? 1 : hw2 >= hw0 && hw2 >= hw1 ? 2 : 0
 
-    this.dr.clear(domB === 1 ? 0x0b1218 : domB === 2 ? 0x0d0917 : 0x0b0811)
+    // Full-screen tilted-down WoW Raid Terrain Floor (y = 0..vh, ZERO fake skybox wallpaper!)
+    // Uses 256x256 organic low-frequency seamless terrain textures at (bm*256, 256) in world-atlas.png.
+    const floorBgCol: i32 = domB === 1 ? 0x101c14 : domB === 2 ? 0x100c1b : 0x18100c
+    this.dr.clear(floorBgCol)
     if (hasW) {
-      // 1. Seamless Panoramic Biome Horizons (each 512x256 in world-atlas.png, smooth crossfade at borders)
-      const bgH: f64 = hy + 36.0
-      const bgW: f64 = bgH * 2.6
-      const shift: f64 = ((this.camYaw * 240.0) % bgW + bgW) % bgW
-      // Draw dominant horizon at alpha 1.0, then crossfade any neighbor with weight > 0.03
-      for (let pass: i32 = 0; pass < 3; pass++) {
-        const b: i32 = pass === 0 ? domB : pass === 1 ? (domB + 1) % 3 : (domB + 2) % 3
-        const w: f64 = b === 0 ? hw0 : b === 1 ? hw1 : hw2
-        if (pass > 0 && w <= 0.03) {
-          continue
-        }
-        const a: f64 = pass === 0 ? 1.0 : w
-        const htx: f64 = b === 1 ? 512.5 : 0.5
-        const hty: f64 = b === 2 ? 256.5 : 0.5
-        let bx: f64 = -shift
-        while (bx < vw + bgW) {
-          this.dr.worldQuadF(htx, hty, htx + 511.0, hty + 255.0, bx, -12.0, bgW + 0.5, bgH, 0xffffff, a)
-          bx = bx + bgW
-        }
-      }
-      // Subtle atmospheric horizon mist tinted to the dominant biome
-      const mistCol: i32 = domB === 1 ? 0x80a878 : domB === 2 ? 0x8852ff : 0xff4512
-      this.dr.glowEllipse(vw * 0.5, hy + 8.0, vw * 0.72, 46.0, mistCol, 0.18)
-    } else {
-      this.dr.rect(0.0, 0.0, vw, hy, 0x130d18, 256)
-      this.dr.glowEllipse(vw * 0.5, hy + 8.0, vw * 0.72, 78.0, 0xff4512, 0.28)
-    }
-
-    // 2. True-Perspective Continuous Seamless Biome Floor (48 scan-strips, world-locked & sub-texel UV!)
-    const floorBgCol: i32 = domB === 1 ? 0x132218 : domB === 2 ? 0x130e1e : 0x15111b
-    this.dr.rect(0.0, hy, vw, vh, floorBgCol, 256)
-    if (hasW) {
-      const floorH: f64 = vh - hy
-      const bands: i32 = 48
-      const tileWorld: f64 = 170.0
-      const fwdCam: f64 = this.camPosX * this.camFwdX + this.camPosY * this.camFwdY
-      const sideCam: f64 = this.camPosX * this.camRightX + this.camPosY * this.camRightY
-      const perspK: f64 = 110.0 * 520.0 * 0.85
+      const bands: i32 = 40
+      const tileWorld: f64 = 420.0
+      const fwdMe: f64 = this.myVX * this.camFwdX + this.myVY * this.camFwdY
+      const sideMe: f64 = this.myVX * this.camRightX + this.myVY * this.camRightY
+      const baseY: f64 = vh * 0.70
       for (let b: i32 = 0; b < bands; b++) {
-        const t0: f64 = toF64(b) / toF64(bands)
-        const t1: f64 = toF64(b + 1) / toF64(bands)
-        // Denser strips near horizon where perspective compresses fastest
-        const y0: f64 = hy + floorH * (0.28 * t0 + 0.72 * t0 * t0)
-        const y1: f64 = hy + floorH * (0.28 * t1 + 0.72 * t1 * t1)
-        const dy0: f64 = fmax(6.0, y0 - hy)
-        const dy1: f64 = fmax(6.5, y1 - hy)
-        const d0: f64 = perspK / dy0
-        const d1: f64 = perspK / dy1
+        const y0: f64 = vh * toF64(b) / toF64(bands)
+        const y1: f64 = vh * toF64(b + 1) / toF64(bands)
+        // Invert isoY: sy = baseY - (d - 460) * 1.05 * (460 / d) -> d = 460 * 483 / (483 - (baseY - sy))
+        const denom0: f64 = fmax(28.0, 483.0 - (baseY - y0))
+        const denom1: f64 = fmax(28.0, 483.0 - (baseY - y1))
+        const perspNum: f64 = 222180.0
+        const d0: f64 = perspNum / denom0
+        const d1: f64 = perspNum / denom1
         const dm: f64 = (d0 + d1) * 0.5
-        const ps: f64 = 520.0 / dm
-        const tw: f64 = tileWorld * ps
-        if (tw < 8.0) {
+        const fwd0: f64 = d0 - 460.0
+        const fwd1: f64 = d1 - 460.0
+        const fwdM: f64 = dm - 460.0
+        const ps: f64 = 460.0 / dm
+        const tw: f64 = tileWorld * 1.48 * ps
+        if (tw < 12.0) {
           continue
         }
-        // Continuous world-locked horizontal scroll anchored at screen center
         const halfTiles: f64 = (vw * 0.5) / tw
-        const uShift: f64 = (((sideCam / tileWorld) - halfTiles) % 1.0 + 1.0) % 1.0
+        const uShift: f64 = (((sideMe / tileWorld) - halfTiles) % 1.0 + 1.0) % 1.0
         const startX: f64 = -uShift * tw
-        // Continuous world-locked vertical UV across the 168x168 seamless tile (inset 0.5px to prevent neighbor bleed)
-        const vFar: f64 = (((fwdCam + d0) / tileWorld) % 1.0 + 1.0) % 1.0
-        const vNear: f64 = (((fwdCam + d1) / tileWorld) % 1.0 + 1.0) % 1.0
-        const tyFar: f64 = 256.5 + vFar * 167.0
-        const tyNear: f64 = 256.5 + vNear * 167.0
-        const tm: f64 = (t0 + t1) * 0.5
-        const baseA: f64 = fmin(1.0, 0.22 + tm * 1.15)
+        const vFar: f64 = (((fwdMe + fwd0) / tileWorld) % 1.0 + 1.0) % 1.0
+        const vNear: f64 = (((fwdMe + fwd1) / tileWorld) % 1.0 + 1.0) % 1.0
+        const tyFar: f64 = 256.5 + vFar * 255.0
+        const tyNear: f64 = 256.5 + vNear * 255.0
+        const bh: f64 = y1 - y0 + 0.6
 
-        const bwx: f64 = this.camPosX + this.camFwdX * dm
-        const bwy: f64 = this.camPosY + this.camFwdY * dm
+        const bwx: f64 = this.myVX + this.camFwdX * fwdM
+        const bwy: f64 = this.myVY + this.camFwdY * fwdM
         const fw0: f64 = biomeWeight(bwx, bwy, 0)
         const fw1: f64 = biomeWeight(bwx, bwy, 1)
         const fw2: f64 = biomeWeight(bwx, bwy, 2)
         const bDom: i32 = fw1 >= fw0 && fw1 >= fw2 ? 1 : fw2 >= fw0 && fw2 >= fw1 ? 2 : 0
-        const bh: f64 = y1 - y0 + 0.6
 
         for (let pass: i32 = 0; pass < 3; pass++) {
           const bm: i32 = pass === 0 ? bDom : pass === 1 ? (bDom + 1) % 3 : (bDom + 2) % 3
@@ -1523,14 +1490,13 @@ class GameState {
           if (pass > 0 && bw <= 0.04) {
             continue
           }
-          const a: f64 = pass === 0 ? baseA : baseA * bw
-          const ftx0: f64 = 512.5 + toF64(bm) * 168.0
-          const ftx1: f64 = ftx0 + 167.0
-          // If strip wraps around the 168->0 boundary of the tile, split cleanly in screen Y so zero texels stretch backward!
+          const a: f64 = pass === 0 ? 1.0 : bw
+          const ftx0: f64 = 0.5 + toF64(bm) * 256.0
+          const ftx1: f64 = ftx0 + 255.0
           if (vFar >= vNear) {
             let fx: f64 = startX
             while (fx < vw + tw) {
-              this.dr.worldQuadF(ftx0, tyFar, ftx1, tyNear, fx, y0, tw + 0.5, bh, 0xe8e2f4, a)
+              this.dr.worldQuadF(ftx0, tyFar, ftx1, tyNear, fx, y0, tw + 0.5, bh, 0xffffff, a)
               fx = fx + tw
             }
           } else {
@@ -1539,18 +1505,16 @@ class GameState {
             const yMid: f64 = y0 + (y1 - y0) * frac
             let fx: f64 = startX
             while (fx < vw + tw) {
-              this.dr.worldQuadF(ftx0, tyFar, ftx1, 256.5, fx, y0, tw + 0.5, yMid - y0 + 0.5, 0xe8e2f4, a)
-              this.dr.worldQuadF(ftx0, 256.5 + 167.0, ftx1, tyNear, fx, yMid, tw + 0.5, y1 - yMid + 0.6, 0xe8e2f4, a)
+              this.dr.worldQuadF(ftx0, tyFar, ftx1, 256.5, fx, y0, tw + 0.5, yMid - y0 + 0.5, 0xffffff, a)
+              this.dr.worldQuadF(ftx0, 256.5 + 255.0, ftx1, tyNear, fx, yMid, tw + 0.5, y1 - yMid + 0.6, 0xffffff, a)
               fx = fx + tw
             }
           }
         }
       }
-      // Smooth multi-layer atmospheric horizon mist blending the sky seamlessly into the distant ground
-      const hazeCol: i32 = domB === 1 ? 0x101c16 : domB === 2 ? 0x100b1c : 0x120a14
-      this.dr.rect(0.0, hy - 6.0, vw, hy + 10.0, hazeCol, 150)
-      this.dr.rect(0.0, hy + 10.0, vw, hy + 26.0, hazeCol, 90)
-      this.dr.rect(0.0, hy + 26.0, vw, hy + 46.0, hazeCol, 40)
+      // Subtle atmospheric cavern depth vignette along the top edge (replaces hard skybox cut!)
+      this.dr.rect(0.0, 0.0, vw, 44.0, 0x090608, 120)
+      this.dr.rect(0.0, 44.0, vw, 96.0, 0x090608, 55)
     }
 
     // 2.5. Sculpted WoW-Style Raid Boss Arena Platform (concentric carved stone sanctum, radial conduits & boss dais!)
@@ -1562,13 +1526,16 @@ class GameState {
     if (hasArena) {
       const aDist: f64 = this.projDepth(arenaX, arenaY)
       if (aDist > -340.0 && aDist < 1900.0) {
-        const platCol: i32 = arenaBiome === 1 ? 0x16241d : arenaBiome === 2 ? 0x151024 : 0x17121b
         const rimCol: i32 = arenaBiome === 1 ? 0x62806e : arenaBiome === 2 ? 0x5c4a82 : 0x5c4842
         const runeCol: i32 = arenaBiome === 1 ? 0x4dff99 : arenaBiome === 2 ? 0xb45cff : 0xff6a1a
         const daisCol: i32 = arenaBiome === 1 ? 0x22382c : arenaBiome === 2 ? 0x22183a : 0x261a1e
-        // Outer sanctum floor slab + carved stone border
-        this.drawIsoFill(arenaX, arenaY, 326.0, 0x09070d, 155)
-        this.drawIsoFill(arenaX, arenaY, 316.0, platCol, 130)
+        // Outer sanctum floor shading (soft shadow glow — no stretched 64x64 disc edge!) + carved stone rings
+        if (aDist > 160.0) {
+          const aps0: f64 = this.projScale(aDist)
+          const acx0: f64 = this.isoX(arenaX, arenaY)
+          const acy0: f64 = this.isoY(arenaX, arenaY)
+          this.dr.glowEllipse(acx0, acy0, aps0 * 503.0, aps0 * 257.0, 0x050306, 0.55)
+        }
         this.drawIsoRingA(arenaX, arenaY, 322.0, rimCol, 3.8, 0.85)
         this.drawIsoRingA(arenaX, arenaY, 312.0, 0x09070d, 2.2, 0.8)
         this.drawIsoRingA(arenaX, arenaY, 300.0, runeCol, 2.0, 0.48 + 0.18 * pulse)
@@ -1632,16 +1599,16 @@ class GameState {
         const pxW: f64 = arenaX + Math.cos(ang) * 318.0
         const pyW: f64 = arenaY + Math.sin(ang) * 318.0
         const pd: f64 = this.projDepth(pxW, pyW)
-        if (pd < 42.0 || pd > 1450.0) {
+        if (pd < 220.0 || pd > 1900.0) {
           continue
         }
         const pcx: f64 = this.isoX(pxW, pyW)
         const pcy: f64 = this.isoY(pxW, pyW)
-        if (pcx < -160.0 || pcx > vw + 160.0 || pcy < hy - 20.0 || pcy > vh + 120.0) {
+        if (pcx < -160.0 || pcx > vw + 160.0 || pcy < -40.0 || pcy > vh + 120.0) {
           continue
         }
         const pps: f64 = this.projScale(pd)
-        const pfade: f64 = fmax(0.0, 1.0 - pd / 1450.0)
+        const pfade: f64 = fmax(0.0, 1.0 - fmax(0.0, pd - 460.0) / 1450.0)
         propDepth[propN] = pd
         propX[propN] = pcx
         propY[propN] = pcy
@@ -1671,16 +1638,16 @@ class GameState {
           }
         }
         const d: f64 = this.projDepth(wx, wy)
-        if (d < 42.0 || d > 1150.0) {
+        if (d < 220.0 || d > 1800.0) {
           continue
         }
         const cx: f64 = this.isoX(wx, wy)
         const cy: f64 = this.isoY(wx, wy)
-        if (cx < -140.0 || cx > vw + 140.0 || cy < hy - 10.0 || cy > vh + 110.0) {
+        if (cx < -140.0 || cx > vw + 140.0 || cy < -40.0 || cy > vh + 110.0) {
           continue
         }
         const ps: f64 = this.projScale(d)
-        const fade: f64 = fmax(0.0, 1.0 - d / 1150.0)
+        const fade: f64 = fmax(0.0, 1.0 - fmax(0.0, d - 460.0) / 1350.0)
         const h: f64 = tileHash(gx, gy)
         // Organic macro-clustering so props form groves/ruins separated by open vistas
         const cluster: f64 = 0.5 + 0.5 * Math.sin(toF64(gx) * 0.42 + Math.cos(toF64(gy) * 0.38) * 1.4)
@@ -1846,7 +1813,7 @@ class GameState {
 
   drawPlayer(wx: f64, wy: f64, fl: i32, swing: f64, face: f64, walk: f64, speed: f64, isSelf: boolean): void {
     const depth: f64 = this.projDepth(wx, wy)
-    if (depth < 28.0 || depth > 1400.0) {
+    if (depth < 180.0 || depth > 2000.0) {
       return
     }
     const sx: f64 = this.isoX(wx, wy)
@@ -1855,7 +1822,7 @@ class GameState {
       return
     }
     const ps: f64 = this.projScale(depth)
-    const s: f64 = ps * (isSelf ? 0.92 : 0.85)
+    const s: f64 = ps * (isSelf ? 1.2 : 1.08)
     const cls: i32 = fl & 3
     const ghost: boolean = (fl & 4) !== 0
     if (ghost) {
@@ -2025,7 +1992,7 @@ class GameState {
       return
     }
     const depth: f64 = this.projDepth(this.bossX, this.bossY)
-    if (depth < 40.0 || depth > 2200.0) {
+    if (depth < 180.0 || depth > 2400.0) {
       return
     }
     const sx: f64 = this.isoX(this.bossX, this.bossY)
@@ -2034,7 +2001,7 @@ class GameState {
       return
     }
     const ps: f64 = this.projScale(depth)
-    const s: f64 = ps * 2.1
+    const s: f64 = ps * 2.55
     const dead: boolean = !this.bossAlive
     if (dead && this.bossOver === 1) {
       return
@@ -2132,7 +2099,12 @@ class GameState {
           this.dr.glow(sx + bossOffX, by + bossOffY - 50.0 * s, 48.0 * s, 0x9b4dff, 0.42)
         }
       }
-      this.dr.sprite(slot * 128, 256, 128, 128, sx + bossOffX, by + bossOffY + 8.0 * s, sprSize * bSqX, sprSize * bSqY, 0.5, 0.95, bossRot, tint, alpha)
+      if (this.dr.hasWorld()) {
+        // Crisp 256x256 HD Raid Boss from world-atlas.png row 0..255!
+        this.dr.worldQuad(slot * 256, 0, 256, 256, sx + bossOffX, by + bossOffY + 10.0 * s, sprSize * bSqX, sprSize * bSqY, 0.5, 0.95, bossRot, tint, alpha)
+      } else {
+        this.dr.sprite(slot * 128, 256, 128, 128, sx + bossOffX, by + bossOffY + 8.0 * s, sprSize * bSqX, sprSize * bSqY, 0.5, 0.95, bossRot, tint, alpha)
+      }
       if (!dead && slot === 0) {
         const cp: f64 = 0.72 + 0.28 * Math.sin(this.nowTime / 190.0)
         this.dr.glow(sx + bossOffX + 2.0 * s, by + bossOffY - 78.0 * s, 22.0 * s * cp, 0xff6a14, 0.45)
@@ -2317,7 +2289,7 @@ class GameState {
     }
     const lat: f64 = (tx - this.camPosX) * this.camRightX + (ty - this.camPosY) * this.camRightY
     const cx: f64 = toF64(this.vw) * 0.5
-    const cy: f64 = this.horizonY() + 14.0
+    const cy: f64 = 96.0
     const dx: f64 = depth > 0.0 ? sx - cx : lat >= 0.0 ? 200.0 : -200.0
     const ax: f64 = fmax(56.0, fmin(toF64(this.vw - 56), cx + fmax(-260.0, fmin(260.0, dx))))
     const ay: f64 = cy
