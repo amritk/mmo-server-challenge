@@ -1553,15 +1553,105 @@ class GameState {
       this.dr.rect(0.0, hy + 26.0, vw, hy + 46.0, hazeCol, 40)
     }
 
-    // 3. Per-Tile Dithered 3D Biome Props & Ground Features (128x128 Nano Banana sprites!)
+    // 2.5. Sculpted WoW-Style Raid Boss Arena Platform (concentric carved stone sanctum, radial conduits & boss dais!)
+    const hasArena: boolean = this.bossId !== toU32(0) || this.hasRumble
+    const arenaX: f64 = this.hasRumble ? this.rumbleX : this.bossX
+    const arenaY: f64 = this.hasRumble ? this.rumbleY : this.bossY
+    const arenaBiome: i32 = hasArena ? biomeAt(arenaX, arenaY) : domB
+    const pulse: f64 = 0.74 + 0.26 * Math.sin(this.nowTime / 420.0)
+    if (hasArena) {
+      const aDist: f64 = this.projDepth(arenaX, arenaY)
+      if (aDist > -340.0 && aDist < 1900.0) {
+        const platCol: i32 = arenaBiome === 1 ? 0x16241d : arenaBiome === 2 ? 0x151024 : 0x17121b
+        const rimCol: i32 = arenaBiome === 1 ? 0x62806e : arenaBiome === 2 ? 0x5c4a82 : 0x5c4842
+        const runeCol: i32 = arenaBiome === 1 ? 0x4dff99 : arenaBiome === 2 ? 0xb45cff : 0xff6a1a
+        const daisCol: i32 = arenaBiome === 1 ? 0x22382c : arenaBiome === 2 ? 0x22183a : 0x261a1e
+        // Outer sanctum floor slab + carved stone border
+        this.drawIsoFill(arenaX, arenaY, 326.0, 0x09070d, 155)
+        this.drawIsoFill(arenaX, arenaY, 316.0, platCol, 130)
+        this.drawIsoRingA(arenaX, arenaY, 322.0, rimCol, 3.8, 0.85)
+        this.drawIsoRingA(arenaX, arenaY, 312.0, 0x09070d, 2.2, 0.8)
+        this.drawIsoRingA(arenaX, arenaY, 300.0, runeCol, 2.0, 0.48 + 0.18 * pulse)
+        // Mid-arena carved ring
+        this.drawIsoRingA(arenaX, arenaY, 200.0, rimCol, 2.2, 0.52)
+        this.drawIsoRingA(arenaX, arenaY, 194.0, runeCol, 1.2, 0.25 + 0.12 * pulse)
+        // 8 radial stone conduits / glowing energy channels from outer colonnade to central boss dais
+        for (let k: i32 = 0; k < 8; k++) {
+          const ang: f64 = toF64(k) * 0.78539816
+          const ux: f64 = Math.cos(ang)
+          const uy: f64 = Math.sin(ang)
+          const x0: f64 = arenaX + ux * 82.0
+          const y0: f64 = arenaY + uy * 82.0
+          const x1: f64 = arenaX + ux * 310.0
+          const y1: f64 = arenaY + uy * 310.0
+          if (this.projDepth(x0, y0) > 28.0 && this.projDepth(x1, y1) > 28.0) {
+            const sx0: f64 = this.isoX(x0, y0)
+            const sy0: f64 = this.isoY(x0, y0)
+            const sx1: f64 = this.isoX(x1, y1)
+            const sy1: f64 = this.isoY(x1, y1)
+            this.dr.lineA(sx0, sy0, sx1, sy1, 0x0a070f, 6.5, 0.65)
+            this.dr.lineA(sx0, sy0, sx1, sy1, rimCol, 3.4, 0.55)
+            this.dr.lineA(sx0, sy0, sx1, sy1, runeCol, 1.4, 0.38 + 0.22 * pulse)
+          }
+        }
+        // Central Boss Summoning Dais
+        this.drawIsoFill(arenaX, arenaY, 88.0, 0x09070d, 185)
+        this.drawIsoFill(arenaX, arenaY, 80.0, daisCol, 190)
+        this.drawIsoRingA(arenaX, arenaY, 84.0, rimCol, 3.2, 0.9)
+        this.drawIsoRingA(arenaX, arenaY, 72.0, runeCol, 2.2, 0.65 + 0.25 * pulse)
+        if (hasW && aDist > 42.0) {
+          const aps: f64 = this.projScale(aDist)
+          const acx: f64 = this.isoX(arenaX, arenaY)
+          const acy: f64 = this.isoY(arenaX, arenaY)
+          const dw: f64 = 155.0 * aps
+          const dh: f64 = dw * 0.58
+          const dtx: i32 = arenaBiome === 1 ? 512 : 0
+          const dty: i32 = arenaBiome === 2 ? 640 : 512
+          this.dr.glowEllipse(acx, acy, dw * 0.65, dh * 0.55, runeCol, 0.34 * pulse)
+          this.dr.worldQuad(dtx, dty, 128, 128, acx, acy, dw, dh, 0.5, 0.5, 0.0, 0xffffff, 0.78)
+        }
+      }
+    }
+
+    // 3. Structured Raid Arena Colonnade + Clustered Biome Landmarks (zero random clutter inside boss arena!)
     const tile: f64 = 110.0
     const cxWorld: f64 = this.myVX + this.camFwdX * 290.0
     const cyWorld: f64 = this.myVY + this.camFwdY * 290.0
     const gx0: i32 = toI32(Math.floor(cxWorld / tile))
     const gy0: i32 = toI32(Math.floor(cyWorld / tile))
     const span: i32 = 7
-    const pulse: f64 = 0.74 + 0.26 * Math.sin(this.nowTime / 420.0)
     let propN: i32 = 0
+
+    // 12 monumental pillars & burning braziers ringing the boss raid sanctum (R = 318u)
+    if (hasArena) {
+      for (let k: i32 = 0; k < 12; k++) {
+        if (propN >= MAX_PROPS) {
+          break
+        }
+        const ang: f64 = toF64(k) * 0.52359878
+        const pxW: f64 = arenaX + Math.cos(ang) * 318.0
+        const pyW: f64 = arenaY + Math.sin(ang) * 318.0
+        const pd: f64 = this.projDepth(pxW, pyW)
+        if (pd < 42.0 || pd > 1450.0) {
+          continue
+        }
+        const pcx: f64 = this.isoX(pxW, pyW)
+        const pcy: f64 = this.isoY(pxW, pyW)
+        if (pcx < -160.0 || pcx > vw + 160.0 || pcy < hy - 20.0 || pcy > vh + 120.0) {
+          continue
+        }
+        const pps: f64 = this.projScale(pd)
+        const pfade: f64 = fmax(0.0, 1.0 - pd / 1450.0)
+        propDepth[propN] = pd
+        propX[propN] = pcx
+        propY[propN] = pcy
+        propScale[propN] = pps * ((k & 1) === 0 ? 1.42 : 1.18)
+        propFade[propN] = pfade
+        propKind[propN] = (k & 1) === 0 ? 2 : 3
+        propBiome[propN] = arenaBiome
+        propN = propN + 1
+      }
+    }
 
     for (let gx: i32 = gx0 - span; gx <= gx0 + span; gx++) {
       for (let gy: i32 = gy0 - span; gy <= gy0 + span; gy++) {
@@ -1571,6 +1661,14 @@ class GameState {
         const wy: f64 = (toF64(gy) + 0.5) * tile + jy
         if (wx < 20.0 || wx >= 9980.0 || wy < 20.0 || wy >= 9980.0) {
           continue
+        }
+        // Keep the entire Boss Raid Arena clean & monumental (framed by the 12-pillar colonnade!)
+        if (hasArena) {
+          const adx: f64 = wx - arenaX
+          const ady: f64 = wy - arenaY
+          if (adx * adx + ady * ady < 360.0 * 360.0) {
+            continue
+          }
         }
         const d: f64 = this.projDepth(wx, wy)
         if (d < 42.0 || d > 1150.0) {
@@ -1584,16 +1682,18 @@ class GameState {
         const ps: f64 = this.projScale(d)
         const fade: f64 = fmax(0.0, 1.0 - d / 1150.0)
         const h: f64 = tileHash(gx, gy)
+        // Organic macro-clustering so props form groves/ruins separated by open vistas
+        const cluster: f64 = 0.5 + 0.5 * Math.sin(toF64(gx) * 0.42 + Math.cos(toF64(gy) * 0.38) * 1.4)
         // Dithered biome pick at borders so props intermix naturally across zone lines
         const pick: f64 = tileHash(gx * 5 + 11, gy * 7 + 13)
         const tw0: f64 = biomeWeight(wx, wy, 0)
         const tw1: f64 = biomeWeight(wx, wy, 1)
         const tb: i32 = pick < tw0 ? 0 : pick < tw0 + tw1 ? 1 : 2
 
-        if (h < 0.24) {
+        if (h < 0.16 && cluster > 0.35) {
           // Flat ground feature (prop 0 for each biome: lava crater / wildflowers / arcane rift)
           if (hasW) {
-            const fw: f64 = (66.0 + h * 105.0) * ps
+            const fw: f64 = (72.0 + h * 140.0) * ps
             const fh: f64 = fw * 0.62
             if (tb === 0) {
               this.dr.glowEllipse(cx, cy, fw * 0.52, fh * 0.42, 0xff4500, 0.28 * fade * pulse)
@@ -1608,21 +1708,13 @@ class GameState {
             const fw: f64 = (66.0 + h * 110.0) * ps
             this.dr.sprite(SPR_LAVA_X, SPR_LAVA_Y, 96, 48, cx, cy, fw, fw * 0.34, 0.5, 0.5, 0.0, 0xffffff, fade)
           }
-        } else if (h > 0.78 && propN < MAX_PROPS) {
-          // Upright 3D biome prop: keep clear of immediate boss center so combat stays readable
-          if (this.bossId !== toU32(0)) {
-            const bdx: f64 = wx - this.bossX
-            const bdy: f64 = wy - this.bossY
-            if (bdx * bdx + bdy * bdy < 165.0 * 165.0) {
-              continue
-            }
-          }
+        } else if (h > 0.84 - cluster * 0.14 && propN < MAX_PROPS) {
           propDepth[propN] = d
           propX[propN] = cx
           propY[propN] = cy
-          propScale[propN] = ps * (0.88 + (h - 0.78) * 2.4)
+          propScale[propN] = ps * (0.95 + (h - 0.7) * 2.2)
           propFade[propN] = fade
-          propKind[propN] = h > 0.93 ? 3 : h > 0.86 ? 2 : 1
+          propKind[propN] = h > 0.93 ? 3 : h > 0.85 ? 2 : 1
           propBiome[propN] = tb
           propN = propN + 1
         }
