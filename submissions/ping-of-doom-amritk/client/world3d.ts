@@ -73,38 +73,81 @@ fn vs(@builtin(vertex_index) vid: u32) -> VSOut {
   return o;
 }
 
+fn hash1(x: f32) -> f32 {
+  return fract(sin(x * 127.1) * 43758.5453);
+}
+
+fn ridge1(x: f32) -> f32 {
+  let i = floor(x);
+  let f = fract(x);
+  let s = f * f * (3.0 - 2.0 * f);
+  return mix(hash1(i), hash1(i + 1.0), s);
+}
+
+fn mountain_profile(ang: f32, freq: f32) -> f32 {
+  let x = ang * freq;
+  return ridge1(x) * 0.55 + ridge1(x * 2.3 + 4.1) * 0.30 + ridge1(x * 5.1 + 9.7) * 0.15;
+}
+
 @fragment
 fn fs(in: VSOut) -> @location(0) vec4<f32> {
-  // Clean, smooth, painterly atmospheric sky gradient (zero noisy blobs!)
-  // Cool deep twilight-obsidian sky lets the warm boss silhouette and HDR spells shine.
+  // Dramatic WoW open-world sky: painterly clouds, brooding storm glow, and 2 layered distant mountain/spire silhouettes!
+  let t = u.v[4].w;
+  let yaw = u.v[5].x;
   let b0 = u.v[5].y;
   let b1 = u.v[5].z;
   let b2 = u.v[5].w;
   let elev = clamp(in.uv.y, 0.0, 1.0);
+  let ang = in.uv.x * 1.45 + yaw * 0.85;
 
-  let top0 = vec3(0.025, 0.028, 0.055);
-  let mid0 = vec3(0.085, 0.055, 0.095);
-  let hor0 = vec3(0.24, 0.095, 0.085);
+  // Brighter Nagrand/Elwynn sunlit sky for Emerald Plains, brooding twilight-volcanic for Caldera, mystic indigo for Voidwood
+  let top0 = vec3(0.032, 0.025, 0.062);
+  let mid0 = vec3(0.11, 0.058, 0.098);
+  let hor0 = vec3(0.32, 0.115, 0.085);
 
-  let top1 = vec3(0.025, 0.065, 0.115);
-  let mid1 = vec3(0.065, 0.145, 0.165);
-  let hor1 = vec3(0.16, 0.28, 0.24);
+  let top1 = vec3(0.045, 0.145, 0.285);
+  let mid1 = vec3(0.13, 0.28, 0.36);
+  let hor1 = vec3(0.36, 0.48, 0.42);
 
-  let top2 = vec3(0.020, 0.018, 0.062);
-  let mid2 = vec3(0.068, 0.045, 0.145);
-  let hor2 = vec3(0.15, 0.08, 0.24);
+  let top2 = vec3(0.022, 0.018, 0.072);
+  let mid2 = vec3(0.082, 0.048, 0.175);
+  let hor2 = vec3(0.19, 0.095, 0.29);
 
   let skyTop = top0 * b0 + top1 * b1 + top2 * b2;
   let skyMid = mid0 * b0 + mid1 * b1 + mid2 * b2;
   let skyHor = hor0 * b0 + hor1 * b1 + hor2 * b2;
 
-  var col = mix(skyHor, skyMid, smoothstep(0.0, 0.38, elev));
-  col = mix(col, skyTop, smoothstep(0.32, 0.95, elev));
+  var col = mix(skyHor, skyMid, smoothstep(0.0, 0.42, elev));
+  col = mix(col, skyTop, smoothstep(0.35, 0.96, elev));
 
-  // Subtle horizontal atmospheric veil near horizon
-  let glow = exp(-pow((elev - 0.06) * 5.5, 2.0));
-  let glowCol = vec3(0.55, 0.18, 0.10) * b0 + vec3(0.22, 0.45, 0.36) * b1 + vec3(0.35, 0.18, 0.62) * b2;
-  col = col + glowCol * glow * 0.35;
+  // Soft painterly streaked high-altitude clouds
+  let c1 = mountain_profile(ang + t * 0.004, 2.2);
+  let c2 = mountain_profile(ang * 1.6 - t * 0.003 + elev * 2.5, 3.8);
+  let cloud = smoothstep(0.42, 0.78, c1 * 0.55 + c2 * 0.45) * smoothstep(0.16, 0.48, elev) * smoothstep(0.95, 0.52, elev);
+  let cloudCol = vec3(0.42, 0.18, 0.18) * b0 + vec3(0.75, 0.86, 0.88) * b1 + vec3(0.38, 0.22, 0.58) * b2;
+  col = mix(col, cloudCol, cloud * 0.32);
+
+  // Subtle horizon sun/ember glow
+  let glow = exp(-pow((elev - 0.14) * 5.2, 2.0));
+  let glowCol = vec3(0.72, 0.24, 0.10) * b0 + vec3(0.45, 0.62, 0.46) * b1 + vec3(0.42, 0.22, 0.72) * b2;
+  col = col + glowCol * glow * 0.38;
+
+  // Far-distance mountain range silhouette (layer 1: misty distant peaks)
+  let hFar = 0.22 + mountain_profile(ang + 1.3, 1.8) * 0.24;
+  if (elev < hFar) {
+    let farCol = vec3(0.14, 0.068, 0.092) * b0 + vec3(0.13, 0.24, 0.25) * b1 + vec3(0.095, 0.055, 0.18) * b2;
+    let edge = smoothstep(hFar, hFar - 0.015, elev);
+    col = mix(col, farCol, edge * 0.82);
+  }
+  // Mid-distance mountain ridge & occasional jagged citadel spire silhouette (layer 2)
+  let spire = smoothstep(0.92, 0.98, ridge1(ang * 3.4 + 2.7)) * 0.09;
+  let hNear = 0.14 + mountain_profile(ang * 1.35 + 5.2, 2.6) * 0.17 + spire;
+  if (elev < hNear) {
+    let nearCol = vec3(0.085, 0.045, 0.068) * b0 + vec3(0.075, 0.155, 0.145) * b1 + vec3(0.058, 0.036, 0.125) * b2;
+    let edge = smoothstep(hNear, hNear - 0.012, elev);
+    col = mix(col, nearCol, edge * 0.92);
+  }
+
   return vec4(col, 1.0);
 }
 `
@@ -216,27 +259,31 @@ fn fs(in: VSOut) -> @location(0) vec4<f32> {
   let bump = vec3((nMid - 0.5) * 0.28, 0.0, (nGrain - 0.5) * 0.22);
   let N = normalize(in.normal + bump);
 
-  // Cool dark obsidian-slate volcanic rock (NOT bright muddy orange!)
-  let cVolc = mix(vec3(0.032, 0.036, 0.052), vec3(0.072, 0.076, 0.098), nMacro * 0.65 + nMid * 0.35);
-  let cVolcRidge = vec3(0.095, 0.088, 0.105);
-  // Deep twilight pine-emerald highland
-  let cEm = mix(vec3(0.022, 0.052, 0.045), vec3(0.058, 0.105, 0.078), nMacro * 0.65 + nMid * 0.35);
-  let cEmRidge = vec3(0.085, 0.105, 0.098);
-  // Velvet midnight indigo voidwood
-  let cVoid = mix(vec3(0.028, 0.024, 0.064), vec3(0.068, 0.052, 0.125), nMacro * 0.65 + nMid * 0.35);
-  let cVoidRidge = vec3(0.092, 0.072, 0.155);
+  // Multi-layer open-world WoW terrain splatting: lush grass / volcanic stone + worn dirt trails + rocky ridges!
+  let cVolc = mix(vec3(0.032, 0.034, 0.050), vec3(0.075, 0.070, 0.088), nMacro * 0.6 + nMid * 0.4);
+  let cVolcDirt = vec3(0.068, 0.048, 0.042);
+  let cVolcRidge = vec3(0.098, 0.088, 0.102);
 
-  var albedo = mix(cVolc, cVolcRidge, smoothstep(0.08, 0.32, slope)) * bw.x
-             + mix(cEm, cEmRidge, smoothstep(0.08, 0.32, slope)) * bw.y
-             + mix(cVoid, cVoidRidge, smoothstep(0.08, 0.32, slope)) * bw.z;
+  let cEm = mix(vec3(0.028, 0.085, 0.042), vec3(0.075, 0.155, 0.068), nMacro * 0.6 + nMid * 0.4);
+  let cEmDirt = vec3(0.105, 0.082, 0.055);
+  let cEmRidge = vec3(0.115, 0.125, 0.108);
 
-  // Stylized three-point lighting: cool key light + purple-tinted shadow fill + height AO
+  let cVoid = mix(vec3(0.026, 0.022, 0.064), vec3(0.072, 0.052, 0.135), nMacro * 0.6 + nMid * 0.4);
+  let cVoidDirt = vec3(0.055, 0.042, 0.082);
+  let cVoidRidge = vec3(0.095, 0.078, 0.155);
+
+  let trailMask = smoothstep(0.46, 0.68, nMacro) * (1.0 - smoothstep(0.12, 0.30, slope));
+  var albedo = mix(mix(cVolc, cVolcDirt, trailMask * 0.55), cVolcRidge, smoothstep(0.08, 0.32, slope)) * bw.x
+             + mix(mix(cEm, cEmDirt, trailMask * 0.65), cEmRidge, smoothstep(0.08, 0.32, slope)) * bw.y
+             + mix(mix(cVoid, cVoidDirt, trailMask * 0.55), cVoidRidge, smoothstep(0.08, 0.32, slope)) * bw.z;
+
+  // Stylized three-point lighting: crisp key light + tinted shadow fill + height AO + micro grit
   let sunDir = normalize(vec3(0.42, 0.78, -0.46));
   let ndl = max(dot(N, sunDir), 0.0);
-  let ao = clamp(0.65 + wp.y * 0.008, 0.45, 1.12);
-  let keyCol = vec3(0.92, 0.86, 1.05) * bw.x + vec3(0.95, 1.05, 0.92) * bw.y + vec3(0.82, 0.76, 1.15) * bw.z;
-  let fillCol = vec3(0.18, 0.14, 0.26) * bw.x + vec3(0.14, 0.22, 0.24) * bw.y + vec3(0.16, 0.12, 0.28) * bw.z;
-  var col = albedo * ao * (fillCol + keyCol * (0.28 + 0.85 * ndl));
+  let ao = clamp(0.66 + wp.y * 0.008, 0.45, 1.12);
+  let keyCol = vec3(0.92, 0.84, 1.02) * bw.x + vec3(1.08, 1.12, 0.92) * bw.y + vec3(0.84, 0.76, 1.18) * bw.z;
+  let fillCol = vec3(0.18, 0.14, 0.25) * bw.x + vec3(0.16, 0.26, 0.26) * bw.y + vec3(0.16, 0.12, 0.28) * bw.z;
+  var col = albedo * ao * (0.88 + 0.24 * nGrain) * (fillCol + keyCol * (0.28 + 0.85 * ndl));
 
   // Subtle distant magma fissures ONLY in deep outer chasms (below y = -18u, crisp & controlled!)
   let chasm = smoothstep(-16.0, -28.0, wp.y);
@@ -254,11 +301,17 @@ fn fs(in: VSOut) -> @location(0) vec4<f32> {
     let d = length(rel);
     let pulse = 0.82 + 0.18 * sin(t * 2.4);
 
-    // Subtle dark carved arena floor (low-contrast Value 3 so telegraphs & boss pop!)
-    if (d < 325.0) {
-      let masonry = 1.0 - smoothstep(0.0, 1.4, abs(fract(d / 44.0) - 0.5) * 44.0) * 0.22;
-      let floorCol = vec3(0.036, 0.040, 0.058) * masonry * (0.65 + 0.45 * ndl);
-      col = mix(col, floorCol, smoothstep(325.0, 295.0, d) * 0.78);
+    // Boss Impact on the Land: trampled worn clearing + scorched/withered boss corruption radiating outward!
+    if (d < 340.0) {
+      let corrupt = smoothstep(260.0, 60.0, d + (nMid - 0.5) * 90.0);
+      let scorchCol = vec3(0.042, 0.028, 0.036) * bw.x + vec3(0.055, 0.032, 0.082) * bw.y + vec3(0.048, 0.024, 0.095) * bw.z;
+      let trampledCol = vec3(0.046, 0.046, 0.064) * (0.72 + 0.38 * nMid);
+      col = mix(col, trampledCol * (0.65 + 0.45 * ndl), smoothstep(340.0, 275.0, d) * 0.58);
+      col = mix(col, scorchCol * (0.65 + 0.45 * ndl), corrupt * 0.72);
+      // Hairline glowing corruption cracks radiating near the boss dais
+      let crackGlow = smoothstep(0.66, 0.82, nMid) * corrupt * 0.45;
+      let corrEm = vec3(2.1, 0.52, 0.12) * bw.x + vec3(1.15, 0.38, 2.2) * bw.y + vec3(1.35, 0.42, 2.4) * bw.z;
+      col = col + corrEm * crackGlow * pulse;
     }
     // Clean, restrained outer arena boundary ring (R = 300u) + boss focal dais glow (R = 74u)
     let rOuter = exp(-pow((d - 300.0) * 0.30, 2.0)) * 0.38;
@@ -536,7 +589,7 @@ export class World3D {
     this.ready = this.hdrTarget >= 0 && this.terrainShader >= 0 && this.compShader >= 0
   }
 
-  /** Builds the exact right-handed 3D WoW over-the-shoulder camera behind (myX, myZ) looking toward camFwd. */
+  /** Builds the exact right-handed 3D WoW over-the-shoulder camera behind (myX, myZ) looking across the 3D arena. */
   updateCamera(
     myX: f64,
     myZ: f64,
@@ -548,16 +601,17 @@ export class World3D {
     aspect: f64
   ): void {
     const myH: f64 = terrainHeight(myX, myZ, bossX, bossZ, hasBoss)
-    this.eyeX = myX - fwdX * 165.0
-    this.eyeZ = myZ - fwdZ * 165.0
+    // Lower, heroic WoW over-the-shoulder 3rd-person camera: dramatic foreground-to-background 3D depth!
+    this.eyeX = myX - fwdX * 140.0
+    this.eyeZ = myZ - fwdZ * 140.0
     const eyeGround: f64 = terrainHeight(this.eyeX, this.eyeZ, bossX, bossZ, hasBoss)
-    const wantEyeY: f64 = myH + 118.0
-    this.eyeY = wantEyeY > eyeGround + 42.0 ? wantEyeY : eyeGround + 42.0
-    const atX: f64 = myX + fwdX * 175.0
-    const atZ: f64 = myZ + fwdZ * 175.0
-    const atY: f64 = myH + 24.0
+    const wantEyeY: f64 = myH + 66.0
+    this.eyeY = wantEyeY > eyeGround + 28.0 ? wantEyeY : eyeGround + 28.0
+    const atX: f64 = myX + fwdX * 220.0
+    const atZ: f64 = myZ + fwdZ * 220.0
+    const atY: f64 = myH + 34.0
     const asp: f64 = aspect > 0.2 ? aspect : 1.77
-    mat4Perspective(this.proj, toF32(0.88), toF32(asp), toF32(8.0), toF32(3200.0))
+    mat4Perspective(this.proj, toF32(0.95), toF32(asp), toF32(8.0), toF32(3200.0))
     mat4LookAt(
       this.view,
       toF32(this.eyeX),
