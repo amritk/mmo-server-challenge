@@ -1790,23 +1790,30 @@ class GameState {
       this.dr.textCenter((this.isoX(this.myVX, this.myVY)), (this.isoY(this.myVX, this.myVY)) - 48, 2, "MOVE!", 0xff4d5e)
     }
 
-    // Stadium Wave expanding shockwave ring (Spacebar to jump over!)
+    // Stadium Wave expanding shockwave ring (Spacebar to jump over OR tuck behind a Runic Aegis Cover Monolith!)
     if (this.waveStart > 0) {
       const age: f64 = ft - toF64(this.waveStart)
       const wr: f64 = age * this.waveSpeed
       if (age >= 0.0 && wr <= 270.0) {
         const wa: f64 = wr > 210.0 ? fmax(0.0, (270.0 - wr) / 60.0) : 1.0
-        this.drawIsoRingA(this.waveX, this.waveY, wr, 0x38e8ff, 4.5, 0.9 * wa)
-        this.drawIsoRingA(this.waveX, this.waveY, wr > 4.0 ? wr - 4.0 : 1.0, 0xffcf5a, 2.0, 0.85 * wa)
-        const myDist: f64 = Math.sqrt((this.myVX - this.waveX) * (this.myVX - this.waveX) + (this.myVY - this.waveY) * (this.myVY - this.waveY))
+        if (!(this.w3d.ready && gfxPassesReady())) {
+          this.drawIsoRingA(this.waveX, this.waveY, wr, 0x38e8ff, 4.5, 0.9 * wa)
+          this.drawIsoRingA(this.waveX, this.waveY, wr > 4.0 ? wr - 4.0 : 1.0, 0xffcf5a, 2.0, 0.85 * wa)
+        }
+        const exW: f64 = this.myVX - this.waveX
+        const eyW: f64 = this.myVY - this.waveY
+        const myDist: f64 = Math.sqrt(exW * exW + eyW * eyW)
+        const axW: f64 = Math.abs(exW)
+        const ayW: f64 = Math.abs(eyW)
+        const inCover: boolean = myDist > 205.0 && Math.abs(axW - ayW) <= 39.6
         if (this.myHp > 0) {
-          if (myDist > wr - 14.0 && myDist < wr + 52.0 && this.myJumpT <= 0.0) {
-            this.dr.textCenter(this.isoX(this.myVX, this.myVY), this.isoY(this.myVX, this.myVY) - 66.0, 2, "JUMP! [SPACE]", 0x38e8ff)
+          if (myDist > wr - 14.0 && myDist < wr + 52.0 && this.myJumpT <= 0.0 && !inCover) {
+            this.dr.textCenter(this.isoX(this.myVX, this.myVY), this.isoY(this.myVX, this.myVY) - 66.0, 2, "JUMP OR COVER!", 0x38e8ff)
           }
-          if (Math.abs(myDist - wr) < 16.0 && this.myJumpT > 0.0 && this.waveDodgedSeq !== this.waveSeq) {
+          if (Math.abs(myDist - wr) < 16.0 && (this.myJumpT > 0.0 || inCover) && this.waveDodgedSeq !== this.waveSeq) {
             this.waveDodgedSeq = this.waveSeq
             this.dodgeUntil = this.nowTime + 900.0
-            this.spawnBurst(this.myVX, this.myVY, 24.0, 10, 80.0, 0x38e8ff, 0, 3.2)
+            this.spawnBurst(this.myVX, this.myVY, 24.0, 10, 80.0, inCover ? 0x4dffcc : 0x38e8ff, 0, 3.2)
           }
         }
       }
