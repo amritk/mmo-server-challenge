@@ -1350,25 +1350,25 @@ class GameState {
     }
   }
 
-  // Tilted-down (~50 deg) full-screen WoW raid camera behind and above the player looking toward the boss.
-  // Ground fills 100% of the viewport (no fake skybox strip); player stands at lower-center (y = 0.70 * vh).
+  // Close-up right-behind-character 3rd-person WoW raid camera (~48 deg pitch).
+  // Hero stands prominently in the foreground (y = 0.78 * vh), towering 256x256 boss looms right ahead!
   horizonY(): f64 {
     return 0.0
   }
 
   projDepth(wx: f64, wy: f64): f64 {
-    return (wx - this.myVX) * this.camFwdX + (wy - this.myVY) * this.camFwdY + 460.0
+    return (wx - this.myVX) * this.camFwdX + (wy - this.myVY) * this.camFwdY + 240.0
   }
 
   projScale(depth: f64): f64 {
-    const d: f64 = depth < 120.0 ? 120.0 : depth
-    return 460.0 / d
+    const d: f64 = depth < 80.0 ? 80.0 : depth
+    return 240.0 / d
   }
 
   isoX(wx: f64, wy: f64): f64 {
     const depth: f64 = this.projDepth(wx, wy)
     const lat: f64 = (wx - this.myVX) * this.camRightX + (wy - this.myVY) * this.camRightY
-    return toF64(this.vw) * 0.5 + lat * 1.48 * this.projScale(depth) + this.shakeOffX
+    return toF64(this.vw) * 0.5 + lat * 2.35 * this.projScale(depth) + this.shakeOffX
   }
 
   isoY(wx: f64, wy: f64): f64 {
@@ -1378,7 +1378,7 @@ class GameState {
   isoYZ(wx: f64, wy: f64, wz: f64): f64 {
     const depth: f64 = this.projDepth(wx, wy)
     const ps: f64 = this.projScale(depth)
-    return toF64(this.vh) * 0.70 - (depth - 460.0) * 1.05 * ps - wz * 1.35 * ps + this.shakeOffY
+    return toF64(this.vh) * 0.78 - (depth - 240.0) * 1.88 * ps - wz * 1.95 * ps + this.shakeOffY
   }
 
   drawIsoRing(wx: f64, wy: f64, rad: f64, col: i32, thick: f64): void {
@@ -1394,7 +1394,7 @@ class GameState {
       const y0: f64 = wy + Math.sin(a0) * rad
       const x1: f64 = wx + Math.cos(a1) * rad
       const y1: f64 = wy + Math.sin(a1) * rad
-      if (this.projDepth(x0, y0) < 180.0 || this.projDepth(x1, y1) < 180.0) {
+      if (this.projDepth(x0, y0) < 95.0 || this.projDepth(x1, y1) < 95.0) {
         continue
       }
       this.dr.lineA(this.isoX(x0, y0), this.isoY(x0, y0), this.isoX(x1, y1), this.isoY(x1, y1), col, thick, alpha)
@@ -1403,14 +1403,14 @@ class GameState {
 
   drawIsoFill(wx: f64, wy: f64, rad: f64, col: i32, alpha: i32): void {
     const depth: f64 = this.projDepth(wx, wy)
-    if (depth < 140.0 || depth > 2400.0) {
+    if (depth < 90.0 || depth > 2200.0) {
       return
     }
     const cx: f64 = this.isoX(wx, wy)
     const cy: f64 = this.isoY(wx, wy)
     const ps: f64 = this.projScale(depth)
-    const rx: f64 = rad * 1.48 * ps
-    const ry: f64 = rad * 1.05 * ps * 0.72
+    const rx: f64 = rad * 2.35 * ps
+    const ry: f64 = rad * 1.88 * ps * 0.58
     if (cx + rx < -40.0 || cx - rx > toF64(this.vw) + 40.0 || cy + ry < -40.0 || cy - ry > toF64(this.vh) + 40.0) {
       return
     }
@@ -1445,31 +1445,33 @@ class GameState {
     const floorBgCol: i32 = domB === 1 ? 0x101c14 : domB === 2 ? 0x100c1b : 0x18100c
     this.dr.clear(floorBgCol)
     if (hasW) {
-      const bands: i32 = 40
-      const tileWorld: f64 = 420.0
+      const bands: i32 = 44
+      const tileWorld: f64 = 210.0
       const fwdMe: f64 = this.myVX * this.camFwdX + this.myVY * this.camFwdY
       const sideMe: f64 = this.myVX * this.camRightX + this.myVY * this.camRightY
-      const baseY: f64 = vh * 0.70
+      const baseY: f64 = vh * 0.78
       for (let b: i32 = 0; b < bands; b++) {
         const y0: f64 = vh * toF64(b) / toF64(bands)
         const y1: f64 = vh * toF64(b + 1) / toF64(bands)
-        // Invert isoY: sy = baseY - (d - 460) * 1.05 * (460 / d) -> d = 460 * 483 / (483 - (baseY - sy))
-        const denom0: f64 = fmax(28.0, 483.0 - (baseY - y0))
-        const denom1: f64 = fmax(28.0, 483.0 - (baseY - y1))
-        const perspNum: f64 = 222180.0
+        // Invert isoY: sy = baseY - (d - 240) * 1.88 * (240 / d) -> d = 240 * 451.2 / (451.2 - (baseY - sy))
+        const denom0: f64 = fmax(22.0, 451.2 - (baseY - y0))
+        const denom1: f64 = fmax(22.0, 451.2 - (baseY - y1))
+        const perspNum: f64 = 108288.0
         const d0: f64 = perspNum / denom0
         const d1: f64 = perspNum / denom1
         const dm: f64 = (d0 + d1) * 0.5
-        const fwd0: f64 = d0 - 460.0
-        const fwd1: f64 = d1 - 460.0
-        const fwdM: f64 = dm - 460.0
-        const ps: f64 = 460.0 / dm
-        const tw: f64 = tileWorld * 1.48 * ps
+        const fwd0: f64 = d0 - 240.0
+        const fwd1: f64 = d1 - 240.0
+        const fwdM: f64 = dm - 240.0
+        const ps: f64 = 240.0 / dm
+        const tw: f64 = tileWorld * 2.35 * ps
         if (tw < 12.0) {
           continue
         }
         const halfTiles: f64 = (vw * 0.5) / tw
-        const uShift: f64 = (((sideMe / tileWorld) - halfTiles) % 1.0 + 1.0) % 1.0
+        const uWorld: f64 = (sideMe / tileWorld) - halfTiles
+        const firstCol: i32 = toI32(Math.floor(uWorld))
+        const uShift: f64 = uWorld - Math.floor(uWorld)
         const startX: f64 = -uShift * tw
         const vFar: f64 = (((fwdMe + fwd0) / tileWorld) % 1.0 + 1.0) % 1.0
         const vNear: f64 = (((fwdMe + fwd1) / tileWorld) % 1.0 + 1.0) % 1.0
@@ -1493,21 +1495,30 @@ class GameState {
           const a: f64 = pass === 0 ? 1.0 : bw
           const ftx0: f64 = 0.5 + toF64(bm) * 256.0
           const ftx1: f64 = ftx0 + 255.0
+          // Mirror alternating columns (edge R meets edge R -> 100% seamless AND breaks up repeating silhouettes!)
           if (vFar >= vNear) {
             let fx: f64 = startX
+            let col: i32 = firstCol
             while (fx < vw + tw) {
-              this.dr.worldQuadF(ftx0, tyFar, ftx1, tyNear, fx, y0, tw + 0.5, bh, 0xffffff, a)
+              const uA: f64 = (col & 1) === 0 ? ftx0 : ftx1
+              const uB: f64 = (col & 1) === 0 ? ftx1 : ftx0
+              this.dr.worldQuadF(uA, tyFar, uB, tyNear, fx, y0, tw + 0.5, bh, 0xffffff, a)
               fx = fx + tw
+              col = col + 1
             }
           } else {
             const spanV: f64 = (1.0 - vNear) + vFar
             const frac: f64 = spanV > 0.0001 ? vFar / spanV : 0.5
             const yMid: f64 = y0 + (y1 - y0) * frac
             let fx: f64 = startX
+            let col: i32 = firstCol
             while (fx < vw + tw) {
-              this.dr.worldQuadF(ftx0, tyFar, ftx1, 256.5, fx, y0, tw + 0.5, yMid - y0 + 0.5, 0xffffff, a)
-              this.dr.worldQuadF(ftx0, 256.5 + 255.0, ftx1, tyNear, fx, yMid, tw + 0.5, y1 - yMid + 0.6, 0xffffff, a)
+              const uA: f64 = (col & 1) === 0 ? ftx0 : ftx1
+              const uB: f64 = (col & 1) === 0 ? ftx1 : ftx0
+              this.dr.worldQuadF(uA, tyFar, uB, 256.5, fx, y0, tw + 0.5, yMid - y0 + 0.5, 0xffffff, a)
+              this.dr.worldQuadF(uA, 256.5 + 255.0, uB, tyNear, fx, yMid, tw + 0.5, y1 - yMid + 0.6, 0xffffff, a)
               fx = fx + tw
+              col = col + 1
             }
           }
         }
@@ -1529,53 +1540,22 @@ class GameState {
         const rimCol: i32 = arenaBiome === 1 ? 0x62806e : arenaBiome === 2 ? 0x5c4a82 : 0x5c4842
         const runeCol: i32 = arenaBiome === 1 ? 0x4dff99 : arenaBiome === 2 ? 0xb45cff : 0xff6a1a
         const daisCol: i32 = arenaBiome === 1 ? 0x22382c : arenaBiome === 2 ? 0x22183a : 0x261a1e
-        // Outer sanctum floor shading (soft shadow glow — no stretched 64x64 disc edge!) + carved stone rings
-        if (aDist > 160.0) {
-          const aps0: f64 = this.projScale(aDist)
-          const acx0: f64 = this.isoX(arenaX, arenaY)
-          const acy0: f64 = this.isoY(arenaX, arenaY)
-          this.dr.glowEllipse(acx0, acy0, aps0 * 503.0, aps0 * 257.0, 0x050306, 0.55)
-        }
-        this.drawIsoRingA(arenaX, arenaY, 322.0, rimCol, 3.8, 0.85)
-        this.drawIsoRingA(arenaX, arenaY, 312.0, 0x09070d, 2.2, 0.8)
-        this.drawIsoRingA(arenaX, arenaY, 300.0, runeCol, 2.0, 0.48 + 0.18 * pulse)
-        // Mid-arena carved ring
-        this.drawIsoRingA(arenaX, arenaY, 200.0, rimCol, 2.2, 0.52)
-        this.drawIsoRingA(arenaX, arenaY, 194.0, runeCol, 1.2, 0.25 + 0.12 * pulse)
-        // 8 radial stone conduits / glowing energy channels from outer colonnade to central boss dais
-        for (let k: i32 = 0; k < 8; k++) {
-          const ang: f64 = toF64(k) * 0.78539816
-          const ux: f64 = Math.cos(ang)
-          const uy: f64 = Math.sin(ang)
-          const x0: f64 = arenaX + ux * 82.0
-          const y0: f64 = arenaY + uy * 82.0
-          const x1: f64 = arenaX + ux * 310.0
-          const y1: f64 = arenaY + uy * 310.0
-          if (this.projDepth(x0, y0) > 28.0 && this.projDepth(x1, y1) > 28.0) {
-            const sx0: f64 = this.isoX(x0, y0)
-            const sy0: f64 = this.isoY(x0, y0)
-            const sx1: f64 = this.isoX(x1, y1)
-            const sy1: f64 = this.isoY(x1, y1)
-            this.dr.lineA(sx0, sy0, sx1, sy1, 0x0a070f, 6.5, 0.65)
-            this.dr.lineA(sx0, sy0, sx1, sy1, rimCol, 3.4, 0.55)
-            this.dr.lineA(sx0, sy0, sx1, sy1, runeCol, 1.4, 0.38 + 0.22 * pulse)
-          }
-        }
+        // Subtle grounded boss combat perimeter + warm boss uplighting (lets the painted rocky terrain shine!)
+        this.drawIsoRingA(arenaX, arenaY, 300.0, runeCol, 1.8, 0.28 + 0.12 * pulse)
+        this.drawIsoRingA(arenaX, arenaY, 304.0, rimCol, 1.2, 0.22)
         // Central Boss Summoning Dais
-        this.drawIsoFill(arenaX, arenaY, 88.0, 0x09070d, 185)
-        this.drawIsoFill(arenaX, arenaY, 80.0, daisCol, 190)
-        this.drawIsoRingA(arenaX, arenaY, 84.0, rimCol, 3.2, 0.9)
-        this.drawIsoRingA(arenaX, arenaY, 72.0, runeCol, 2.2, 0.65 + 0.25 * pulse)
-        if (hasW && aDist > 42.0) {
+        this.drawIsoFill(arenaX, arenaY, 76.0, daisCol, 95)
+        this.drawIsoRingA(arenaX, arenaY, 74.0, runeCol, 1.8, 0.42 + 0.2 * pulse)
+        if (hasW && aDist > 90.0) {
           const aps: f64 = this.projScale(aDist)
           const acx: f64 = this.isoX(arenaX, arenaY)
           const acy: f64 = this.isoY(arenaX, arenaY)
-          const dw: f64 = 155.0 * aps
-          const dh: f64 = dw * 0.58
+          const dw: f64 = 185.0 * aps
+          const dh: f64 = dw * 0.55
           const dtx: i32 = arenaBiome === 1 ? 512 : 0
           const dty: i32 = arenaBiome === 2 ? 640 : 512
-          this.dr.glowEllipse(acx, acy, dw * 0.65, dh * 0.55, runeCol, 0.34 * pulse)
-          this.dr.worldQuad(dtx, dty, 128, 128, acx, acy, dw, dh, 0.5, 0.5, 0.0, 0xffffff, 0.78)
+          this.dr.glowEllipse(acx, acy, dw * 0.9, dh * 0.75, runeCol, 0.32 * pulse)
+          this.dr.worldQuad(dtx, dty, 128, 128, acx, acy, dw, dh, 0.5, 0.5, 0.0, 0xffffff, 0.72)
         }
       }
     }
@@ -1599,7 +1579,7 @@ class GameState {
         const pxW: f64 = arenaX + Math.cos(ang) * 318.0
         const pyW: f64 = arenaY + Math.sin(ang) * 318.0
         const pd: f64 = this.projDepth(pxW, pyW)
-        if (pd < 220.0 || pd > 1900.0) {
+        if (pd < 110.0 || pd > 1600.0) {
           continue
         }
         const pcx: f64 = this.isoX(pxW, pyW)
@@ -1608,11 +1588,11 @@ class GameState {
           continue
         }
         const pps: f64 = this.projScale(pd)
-        const pfade: f64 = fmax(0.0, 1.0 - fmax(0.0, pd - 460.0) / 1450.0)
+        const pfade: f64 = fmax(0.0, 1.0 - fmax(0.0, pd - 240.0) / 1350.0)
         propDepth[propN] = pd
         propX[propN] = pcx
         propY[propN] = pcy
-        propScale[propN] = pps * ((k & 1) === 0 ? 1.42 : 1.18)
+        propScale[propN] = pps * ((k & 1) === 0 ? 2.1 : 1.75)
         propFade[propN] = pfade
         propKind[propN] = (k & 1) === 0 ? 2 : 3
         propBiome[propN] = arenaBiome
@@ -1638,7 +1618,7 @@ class GameState {
           }
         }
         const d: f64 = this.projDepth(wx, wy)
-        if (d < 220.0 || d > 1800.0) {
+        if (d < 110.0 || d > 1500.0) {
           continue
         }
         const cx: f64 = this.isoX(wx, wy)
@@ -1647,7 +1627,7 @@ class GameState {
           continue
         }
         const ps: f64 = this.projScale(d)
-        const fade: f64 = fmax(0.0, 1.0 - fmax(0.0, d - 460.0) / 1350.0)
+        const fade: f64 = fmax(0.0, 1.0 - fmax(0.0, d - 240.0) / 1250.0)
         const h: f64 = tileHash(gx, gy)
         // Organic macro-clustering so props form groves/ruins separated by open vistas
         const cluster: f64 = 0.5 + 0.5 * Math.sin(toF64(gx) * 0.42 + Math.cos(toF64(gy) * 0.38) * 1.4)
@@ -1679,7 +1659,7 @@ class GameState {
           propDepth[propN] = d
           propX[propN] = cx
           propY[propN] = cy
-          propScale[propN] = ps * (0.95 + (h - 0.7) * 2.2)
+          propScale[propN] = ps * (1.45 + (h - 0.7) * 2.8)
           propFade[propN] = fade
           propKind[propN] = h > 0.93 ? 3 : h > 0.85 ? 2 : 1
           propBiome[propN] = tb
@@ -1813,7 +1793,7 @@ class GameState {
 
   drawPlayer(wx: f64, wy: f64, fl: i32, swing: f64, face: f64, walk: f64, speed: f64, isSelf: boolean): void {
     const depth: f64 = this.projDepth(wx, wy)
-    if (depth < 180.0 || depth > 2000.0) {
+    if (depth < 90.0 || depth > 2000.0) {
       return
     }
     const sx: f64 = this.isoX(wx, wy)
@@ -1822,7 +1802,7 @@ class GameState {
       return
     }
     const ps: f64 = this.projScale(depth)
-    const s: f64 = ps * (isSelf ? 1.2 : 1.08)
+    const s: f64 = ps * (isSelf ? 1.85 : 1.65)
     const cls: i32 = fl & 3
     const ghost: boolean = (fl & 4) !== 0
     if (ghost) {
@@ -1992,7 +1972,7 @@ class GameState {
       return
     }
     const depth: f64 = this.projDepth(this.bossX, this.bossY)
-    if (depth < 180.0 || depth > 2400.0) {
+    if (depth < 90.0 || depth > 2400.0) {
       return
     }
     const sx: f64 = this.isoX(this.bossX, this.bossY)
@@ -2001,7 +1981,7 @@ class GameState {
       return
     }
     const ps: f64 = this.projScale(depth)
-    const s: f64 = ps * 2.55
+    const s: f64 = ps * 3.85
     const dead: boolean = !this.bossAlive
     if (dead && this.bossOver === 1) {
       return
