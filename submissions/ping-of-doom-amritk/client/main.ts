@@ -1443,9 +1443,9 @@ class GameState {
 
     this.dr.clear(domB === 1 ? 0x0b1218 : domB === 2 ? 0x0d0917 : 0x0b0811)
     if (hasW) {
-      // 1. Panoramic Biome Horizons (each 512x256 in world-atlas.png, smooth crossfade at borders)
-      const bgH: f64 = hy + 38.0
-      const bgW: f64 = bgH * 2.0
+      // 1. Seamless Panoramic Biome Horizons (each 512x256 in world-atlas.png, smooth crossfade at borders)
+      const bgH: f64 = hy + 36.0
+      const bgW: f64 = bgH * 2.6
       const shift: f64 = ((this.camYaw * 240.0) % bgW + bgW) % bgW
       // Draw dominant horizon at alpha 1.0, then crossfade any neighbor with weight > 0.03
       for (let pass: i32 = 0; pass < 3; pass++) {
@@ -1455,11 +1455,11 @@ class GameState {
           continue
         }
         const a: f64 = pass === 0 ? 1.0 : w
-        const htx: i32 = b === 1 ? 512 : 0
-        const hty: i32 = b === 2 ? 256 : 0
+        const htx: f64 = b === 1 ? 512.5 : 0.5
+        const hty: f64 = b === 2 ? 256.5 : 0.5
         let bx: f64 = -shift
         while (bx < vw + bgW) {
-          this.dr.worldQuad(htx, hty, 512, 256, bx, -14.0, bgW, bgH, 0.0, 0.0, 0.0, 0xffffff, a)
+          this.dr.worldQuadF(htx, hty, htx + 511.0, hty + 255.0, bx, -12.0, bgW + 0.5, bgH, 0xffffff, a)
           bx = bx + bgW
         }
       }
@@ -1471,53 +1471,86 @@ class GameState {
       this.dr.glowEllipse(vw * 0.5, hy + 8.0, vw * 0.72, 78.0, 0xff4512, 0.28)
     }
 
-    // 2. Perspective-Depth Blended Biome Floor (10 bands from horizon -> feet!)
-    // Evaluating biomeWeight at each band's world distance lets you SEE the next biome rolling toward you.
-    this.dr.rect(0.0, hy, vw, vh, domB === 1 ? 0x131f16 : domB === 2 ? 0x120f1c : 0x141019, 256)
+    // 2. True-Perspective Continuous Seamless Biome Floor (48 scan-strips, world-locked & sub-texel UV!)
+    const floorBgCol: i32 = domB === 1 ? 0x132218 : domB === 2 ? 0x130e1e : 0x15111b
+    this.dr.rect(0.0, hy, vw, vh, floorBgCol, 256)
     if (hasW) {
       const floorH: f64 = vh - hy
-      const bands: i32 = 10
-      const fwdProj: f64 = this.myVX * this.camFwdX + this.myVY * this.camFwdY
-      const sideProj: f64 = this.myVX * this.camRightX + this.myVY * this.camRightY
+      const bands: i32 = 48
+      const tileWorld: f64 = 170.0
+      const fwdCam: f64 = this.camPosX * this.camFwdX + this.camPosY * this.camFwdY
+      const sideCam: f64 = this.camPosX * this.camRightX + this.camPosY * this.camRightY
+      const perspK: f64 = 110.0 * 520.0 * 0.85
       for (let b: i32 = 0; b < bands; b++) {
         const t0: f64 = toF64(b) / toF64(bands)
         const t1: f64 = toF64(b + 1) / toF64(bands)
-        const y0: f64 = hy + floorH * t0 * t0
-        const y1: f64 = hy + floorH * t1 * t1 + 1.0
-        const bh: f64 = y1 - y0
+        // Denser strips near horizon where perspective compresses fastest
+        const y0: f64 = hy + floorH * (0.28 * t0 + 0.72 * t0 * t0)
+        const y1: f64 = hy + floorH * (0.28 * t1 + 0.72 * t1 * t1)
+        const dy0: f64 = fmax(6.0, y0 - hy)
+        const dy1: f64 = fmax(6.5, y1 - hy)
+        const d0: f64 = perspK / dy0
+        const d1: f64 = perspK / dy1
+        const dm: f64 = (d0 + d1) * 0.5
+        const ps: f64 = 520.0 / dm
+        const tw: f64 = tileWorld * ps
+        if (tw < 8.0) {
+          continue
+        }
+        // Continuous world-locked horizontal scroll anchored at screen center
+        const halfTiles: f64 = (vw * 0.5) / tw
+        const uShift: f64 = (((sideCam / tileWorld) - halfTiles) % 1.0 + 1.0) % 1.0
+        const startX: f64 = -uShift * tw
+        // Continuous world-locked vertical UV across the 168x168 seamless tile (inset 0.5px to prevent neighbor bleed)
+        const vFar: f64 = (((fwdCam + d0) / tileWorld) % 1.0 + 1.0) % 1.0
+        const vNear: f64 = (((fwdCam + d1) / tileWorld) % 1.0 + 1.0) % 1.0
+        const tyFar: f64 = 256.5 + vFar * 167.0
+        const tyNear: f64 = 256.5 + vNear * 167.0
         const tm: f64 = (t0 + t1) * 0.5
-        const tw: f64 = 52.0 + tm * tm * 240.0
-        const scrollX: f64 = ((sideProj * (0.28 + tm * 1.1) + this.camYaw * 140.0) % tw + tw) % tw
-        const scrollV: i32 = toI32(((fwdProj * 0.4 + toF64(b) * 20.0) % 168.0 + 168.0) % 168.0)
-        const sliceH: i32 = 30
-        const ty: i32 = 256 + (scrollV % (168 - sliceH))
-        const baseA: f64 = 0.3 + 0.68 * tm
+        const baseA: f64 = fmin(1.0, 0.22 + tm * 1.15)
 
-        const bandDist: f64 = 60.0 + (1.0 - tm) * (1.0 - tm) * 850.0
-        const bwx: f64 = this.myVX + this.camFwdX * bandDist
-        const bwy: f64 = this.myVY + this.camFwdY * bandDist
+        const bwx: f64 = this.camPosX + this.camFwdX * dm
+        const bwy: f64 = this.camPosY + this.camFwdY * dm
         const fw0: f64 = biomeWeight(bwx, bwy, 0)
         const fw1: f64 = biomeWeight(bwx, bwy, 1)
         const fw2: f64 = biomeWeight(bwx, bwy, 2)
         const bDom: i32 = fw1 >= fw0 && fw1 >= fw2 ? 1 : fw2 >= fw0 && fw2 >= fw1 ? 2 : 0
+        const bh: f64 = y1 - y0 + 0.6
 
         for (let pass: i32 = 0; pass < 3; pass++) {
           const bm: i32 = pass === 0 ? bDom : pass === 1 ? (bDom + 1) % 3 : (bDom + 2) % 3
           const bw: f64 = bm === 0 ? fw0 : bm === 1 ? fw1 : fw2
-          if (pass > 0 && bw <= 0.05) {
+          if (pass > 0 && bw <= 0.04) {
             continue
           }
           const a: f64 = pass === 0 ? baseA : baseA * bw
-          const ftx: i32 = 512 + bm * 168
-          let fx: f64 = -scrollX - tw
-          while (fx < vw + tw) {
-            this.dr.worldQuad(ftx, ty, 168, sliceH, fx, y0, tw + 1.0, bh, 0.0, 0.0, 0.0, 0xdcd6ec, a)
-            fx = fx + tw
+          const ftx0: f64 = 512.5 + toF64(bm) * 168.0
+          const ftx1: f64 = ftx0 + 167.0
+          // If strip wraps around the 168->0 boundary of the tile, split cleanly in screen Y so zero texels stretch backward!
+          if (vFar >= vNear) {
+            let fx: f64 = startX
+            while (fx < vw + tw) {
+              this.dr.worldQuadF(ftx0, tyFar, ftx1, tyNear, fx, y0, tw + 0.5, bh, 0xe8e2f4, a)
+              fx = fx + tw
+            }
+          } else {
+            const spanV: f64 = (1.0 - vNear) + vFar
+            const frac: f64 = spanV > 0.0001 ? vFar / spanV : 0.5
+            const yMid: f64 = y0 + (y1 - y0) * frac
+            let fx: f64 = startX
+            while (fx < vw + tw) {
+              this.dr.worldQuadF(ftx0, tyFar, ftx1, 256.5, fx, y0, tw + 0.5, yMid - y0 + 0.5, 0xe8e2f4, a)
+              this.dr.worldQuadF(ftx0, 256.5 + 167.0, ftx1, tyNear, fx, yMid, tw + 0.5, y1 - yMid + 0.6, 0xe8e2f4, a)
+              fx = fx + tw
+            }
           }
         }
       }
-      // Atmospheric depth haze along the horizon seam
-      this.dr.rect(0.0, hy - 4.0, vw, hy + 24.0, domB === 1 ? 0x0c1412 : 0x0c0812, 155)
+      // Smooth multi-layer atmospheric horizon mist blending the sky seamlessly into the distant ground
+      const hazeCol: i32 = domB === 1 ? 0x101c16 : domB === 2 ? 0x100b1c : 0x120a14
+      this.dr.rect(0.0, hy - 6.0, vw, hy + 10.0, hazeCol, 150)
+      this.dr.rect(0.0, hy + 10.0, vw, hy + 26.0, hazeCol, 90)
+      this.dr.rect(0.0, hy + 26.0, vw, hy + 46.0, hazeCol, 40)
     }
 
     // 3. Per-Tile Dithered 3D Biome Props & Ground Features (128x128 Nano Banana sprites!)
