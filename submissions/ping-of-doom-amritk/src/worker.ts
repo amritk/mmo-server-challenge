@@ -1612,6 +1612,17 @@ export class Worker {
       if (d2 < rLo2 || d2 > rHi2) {
         continue
       }
+      // Line-of-Sight cover check: 4 Runic Aegis Monoliths at R = 215u (45, 135, 225, 315 deg) block the wave behind them!
+      if (d2 > toF32(205.0 * 205.0)) {
+        const ax: f32 = ex < toF32(0) ? -ex : ex
+        const ay: f32 = ey < toF32(0) ? -ey : ey
+        // Distance to the 45-degree diagonal ray (|ax - ay| / sqrt(2)) <= 28u -> tucked behind an Aegis Monolith!
+        const diff: f32 = ax - ay
+        const adiff: f32 = diff < toF32(0) ? -diff : diff
+        if (adiff <= toF32(39.6)) {
+          continue
+        }
+      }
       this.waveHit[l] = wseq
       let hp: i32 = this.hp[l] - WAVE_HURT
       if (hp <= 0) {
