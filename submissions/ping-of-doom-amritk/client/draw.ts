@@ -241,6 +241,28 @@ export class Draw {
     this.batch.draw(s)
   }
 
+  /** Draws a sub-texel continuous region of world-atlas.png (zero integer-snap seams on perspective floor strips). */
+  worldQuadF(tx0: f64, ty0: f64, tx1: f64, ty1: f64, x: f64, y: f64, w: f64, h: f64, tint: i32, a: f64): void {
+    if (WORLD_META[1] === 0 || !(a > 0.0)) {
+      return
+    }
+    const s = new Sprite(this.worldTex, w, h)
+    s.u0 = tx0 / toF64(WORLD_W)
+    s.v0 = ty0 / toF64(WORLD_H)
+    s.u1 = tx1 / toF64(WORLD_W)
+    s.v1 = ty1 / toF64(WORLD_H)
+    s.x = x
+    s.y = y
+    s.originX = 0.0
+    s.originY = 0.0
+    s.rotation = 0.0
+    s.r = chan(tint, 16)
+    s.g = chan(tint, 8)
+    s.b = chan(tint, 0)
+    s.a = a > 1.0 ? 1.0 : a
+    this.batch.draw(s)
+  }
+
   /** A line `thick` pixels wide. */
   line(x0: f64, y0: f64, x1: f64, y1: f64, col: i32, thick: f64): void {
     this.lineA(x0, y0, x1, y1, col, thick, 1.0)
