@@ -1360,10 +1360,45 @@ class GameState {
   }
 
   groundY(wx: f64, wy: f64): f64 {
-    const hasA: boolean = this.bossId !== toU32(0) || this.hasRumble
-    const ax: f64 = this.hasRumble ? this.rumbleX : this.bossX
-    const ay: f64 = this.hasRumble ? this.rumbleY : this.bossY
+    const hasA: boolean = this.bossAlive || this.hasRumble || this.bossId !== toU32(0)
+    const ax: f64 = this.bossAlive ? this.bossX : this.hasRumble ? this.rumbleX : this.bossX
+    const ay: f64 = this.bossAlive ? this.bossY : this.hasRumble ? this.rumbleY : this.bossY
     return terrainHeight(wx, wy, ax, ay, hasA)
+  }
+
+  fogColorAt(wx: f64, wy: f64): i32 {
+    const b: i32 = biomeAt(wx, wy)
+    if (b === 1) {
+      return 0x1c3630
+    }
+    if (b === 2) {
+      return 0x1a0f2e
+    }
+    return 0x291316
+  }
+
+  fogFactor(depth: f64): f64 {
+    const x: f64 = fmax(0.0, depth - 160.0) * 0.00078
+    return fmin(0.68, 1.0 - Math.exp(-(x * x)))
+  }
+
+  /** Projects a directional sun-cast shadow + grounded contact AO shadow onto the 3D terrain plane. */
+  drawCastShadow(wx: f64, wy: f64, rad: f64, stretch: f64, alpha: f64): void {
+    const sx0: f64 = this.isoX(wx, wy)
+    const sy0: f64 = this.isoY(wx, wy)
+    // Cast away from sunDir (0.42, 0.78, -0.46) -> ground shadow extends along (-0.67, +0.74)
+    const sx1: f64 = this.isoX(wx - stretch * 0.67, wy + stretch * 0.74)
+    const sy1: f64 = this.isoY(wx - stretch * 0.67, wy + stretch * 0.74)
+    const mx: f64 = (sx0 + sx1) * 0.5
+    const my: f64 = (sy0 + sy1) * 0.5
+    const ddx: f64 = sx1 - sx0
+    const ddy: f64 = sy1 - sy0
+    const slen: f64 = Math.sqrt(ddx * ddx + ddy * ddy)
+    const ang: f64 = Math.atan2(ddy, ddx)
+    // Soft elongated directional shadow cast across the 3D ground
+    this.dr.ellipseRot(mx, my, slen * 0.55 + rad * 0.45, rad * 0.42, ang, 0x05030a, alpha * 0.48)
+    // Tight contact AO shadow directly under the feet so the character feels physically planted
+    this.dr.ellipse(sx0, sy0, rad * 0.95, rad * 0.34, 0x030206, alpha * 0.78)
   }
 
   projDepth(wx: f64, wy: f64): f64 {
@@ -1374,8 +1409,8 @@ class GameState {
   }
 
   projScale(depth: f64): f64 {
-    const d: f64 = depth < 60.0 ? 60.0 : depth
-    return 220.0 / d
+    const d: f64 = depth < 50.0 ? 50.0 : depth
+    return 185.0 / d
   }
 
   isoX(wx: f64, wy: f64): f64 {
@@ -1452,9 +1487,117 @@ class GameState {
     }
 
     // When the real 3D WebGPU pass (world3d.ts) is active, it already rendered the 3D sky,
-    // 3D rolling heightmap terrain, molten lava rivers, 3D boss dais, 3D rune pillars & HDR bloom
-    // directly into GFX_TARGET_SCENE — skip the legacy 2D floor strips!
+    // distant mountain silhouettes, 3D rolling terrain, boss corruption, and 4 functional LoS
+    // Cover Monoliths — here we only layer crisp painted biome flora & outer grove landmarks
+    // outside the clean boss clearing (R > 360u) so the painted art style glues into the 3D hills!
     if (this.w3d.ready && gfxPassesReady()) {
+      if (hasW) {
+        const hasA: boolean = this.bossAlive || this.hasRumble || this.bossId !== toU32(0)
+        const ax: f64 = this.bossAlive ? this.bossX : this.hasRumble ? this.rumbleX : this.bossX
+        const ay: f64 = this.bossAlive ? this.bossY : this.hasRumble ? this.rumbleY : this.bossY
+        const cell: f64 = 150.0
+        const cxW: f64 = this.myVX + this.camFwdX * 360.0
+        const cyW: f64 = this.myVY + this.camFwdY * 360.0
+        const gx0: i32 = toI32(Math.floor(cxW / cell))
+        const gy0: i32 = toI32(Math.floor(cyW / cell))
+        let propN: i32 = 0
+        for (let gx: i32 = gx0 - 5; gx <= gx0 + 5; gx++) {
+          for (let gy: i32 = gy0 - 5; gy <= gy0 + 5; gy++) {
+            const jx: f64 = (tileHash(gx * 13 + 7, gy * 17 + 3) - 0.5) * 60.0
+            const jy: f64 = (tileHash(gy * 19 + 5, gx * 11 + 9) - 0.5) * 60.0
+            const wx: f64 = (toF64(gx) + 0.5) * cell + jx
+            const wy: f64 = (toF64(gy) + 0.5) * cell + jy
+            if (wx < 20.0 || wx >= 9980.0 || wy < 20.0 || wy >= 9980.0) {
+              continue
+            }
+            // Keep the boss combat clearing (R < 365u) 100% clean for mechanical readability!
+            if (hasA) {
+              const adx: f64 = wx - ax
+              const ady: f64 = wy - ay
+              if (adx * adx + ady * ady < 365.0 * 365.0) {
+                continue
+              }
+            }
+            const d: f64 = this.projDepth(wx, wy)
+            if (d < 85.0 || d > 1350.0) {
+              continue
+            }
+            const sx: f64 = this.isoX(wx, wy)
+            const sy: f64 = this.isoY(wx, wy)
+            if (sx < -120.0 || sx > vw + 120.0 || sy < -40.0 || sy > vh + 100.0) {
+              continue
+            }
+            const ps: f64 = this.projScale(d)
+            const h: f64 = tileHash(gx, gy)
+            const tb: i32 = biomeAt(wx, wy)
+            const fogK: f64 = this.fogFactor(d)
+            const tint: i32 = fogK > 0.02 ? rasterMix(0xffffff, this.fogColorAt(wx, wy), fogK) : 0xffffff
+            const fade: f64 = fmax(0.0, 1.0 - fmax(0.0, d - 160.0) / 1190.0)
+            if (h < 0.24) {
+              // Crisp painted ground flora/decal (wildflowers in Emerald Plains, magma cracks, arcane rifts)
+              const fw: f64 = (82.0 + h * 110.0) * ps
+              const tx: i32 = tb === 1 ? 512 : 0
+              const ty: i32 = tb === 2 ? 640 : 512
+              this.dr.worldQuad(tx, ty, 128, 128, sx, sy, fw, fw * 0.42, 0.5, 0.5, 0.0, tint, 0.85 * fade)
+            } else if (h > 0.78 && propN < MAX_PROPS) {
+              // Outer biome groves/boulders framing the open-world clearing
+              propDepth[propN] = d
+              propX[propN] = sx
+              propY[propN] = sy
+              propScale[propN] = ps * (1.25 + (h - 0.78) * 2.5)
+              propFade[propN] = fade
+              propKind[propN] = h > 0.90 ? 3 : 1
+              propBiome[propN] = tb
+              propN = propN + 1
+            }
+          }
+        }
+        // Depth-sort outer grove props farthest -> nearest
+        for (let i: i32 = 1; i < propN; i++) {
+          const kd: f64 = propDepth[i]
+          const kx: f64 = propX[i]
+          const ky: f64 = propY[i]
+          const ks: f64 = propScale[i]
+          const kf: f64 = propFade[i]
+          const kk: i32 = propKind[i]
+          const kb: i32 = propBiome[i]
+          let j: i32 = i - 1
+          while (j >= 0 && propDepth[j] < kd) {
+            propDepth[j + 1] = propDepth[j]
+            propX[j + 1] = propX[j]
+            propY[j + 1] = propY[j]
+            propScale[j + 1] = propScale[j]
+            propFade[j + 1] = propFade[j]
+            propKind[j + 1] = propKind[j]
+            propBiome[j + 1] = propBiome[j]
+            j = j - 1
+          }
+          propDepth[j + 1] = kd
+          propX[j + 1] = kx
+          propY[j + 1] = ky
+          propScale[j + 1] = ks
+          propFade[j + 1] = kf
+          propKind[j + 1] = kk
+          propBiome[j + 1] = kb
+        }
+        for (let i: i32 = 0; i < propN; i++) {
+          const sx: f64 = propX[i]
+          const sy: f64 = propY[i]
+          const ps: f64 = propScale[i]
+          const fade: f64 = propFade[i]
+          const kind: i32 = propKind[i]
+          const tb: i32 = propBiome[i]
+          const baseSz: f64 = kind === 3 && tb >= 1 ? 92.0 : 68.0
+          const pw: f64 = baseSz * ps
+          const fogK: f64 = this.fogFactor(propDepth[i])
+          const fogCol: i32 = tb === 1 ? 0x1c3630 : tb === 2 ? 0x1a0f2e : 0x291316
+          const tint: i32 = fogK > 0.02 ? rasterMix(0xffffff, fogCol, fogK) : 0xffffff
+          this.dr.ellipse(sx, sy + 2.0 * ps, pw * 0.36, pw * 0.11, 0x050308, 0.58 * fade)
+          const tx: i32 = (tb === 1 ? 512 : 0) + kind * 128
+          const ty: i32 = tb === 2 ? 640 : 512
+          this.dr.worldQuad(tx, ty, 128, 128, sx, sy + 3.0 * ps, pw, pw, 0.5, 0.94, 0.0, tint, fade)
+        }
+      }
       return
     }
 
@@ -1868,8 +2011,9 @@ class GameState {
     const swingLean: f64 = swing > 0.0 ? Math.sin(swing * 3.14159) * 3.2 * s : 0.0
     const lean: f64 = swingLean * face + runAmt * 1.1 * s * face
 
-    // Soft elliptical shadow (shrinks while airborne!) + Slayer buff golden aura + class ground aura
+    // Grounded 3D directional cast shadow + tight contact AO shadow (shrinks while airborne!)
     const shScale: f64 = fmax(0.42, 1.0 - fmin(0.25, bounce * 0.02) - jumpArc * 0.45)
+    this.drawCastShadow(wx, wy, 10.5 * s * shScale, 28.0 * shScale, 0.85)
     if (isSelf && this.buffStacks > 0 && this.buffUntil > this.tick) {
       const bp: f64 = 0.72 + 0.28 * Math.sin(this.nowTime / 180.0)
       const br: f64 = (15.0 + toF64(this.buffStacks) * 2.5) * s
@@ -1886,7 +2030,6 @@ class GameState {
       this.dr.glowEllipse(sx, sy, 14.0 * s, 5.6 * s, 0xffcf5a, 0.28)
       this.dr.ring(sx, sy, (11.5 + pulse * 1.2) * s, (4.6 + pulse * 0.5) * s, 0x4dff88, 0.65 + pulse * 0.2)
     }
-    this.dr.ellipse(sx, sy, 8.0 * s * shScale, 3.2 * s * shScale, 0x050308, 0.68)
 
     // Nano Banana 128x128 3/4 rear-facing hero sprite with full procedural animation:
     // idle breathing, snappy run-cycle squash/stretch + stride rock, horizontal flip, and 3-stage attack lunge!
@@ -1921,7 +2064,11 @@ class GameState {
       }
     }
     const tilt: f64 = stride * 0.11 * face + atkRot
-    const sprTint: i32 = sw > 0.15 ? rasterMix(0xffffff, fxCol, swSin * 0.3) : 0xffffff
+    const fogK: f64 = isSelf ? 0.0 : this.fogFactor(depth)
+    let sprTint: i32 = sw > 0.15 ? rasterMix(0xffffff, fxCol, swSin * 0.3) : 0xffffff
+    if (fogK > 0.02) {
+      sprTint = rasterMix(sprTint, this.fogColorAt(wx, wy), fogK)
+    }
     const flipX: boolean = face < 0.0
     if (this.dr.hasSprites()) {
       const baseSz: f64 = isSelf ? 58.0 : 48.0
@@ -2035,9 +2182,9 @@ class GameState {
       this.dr.glowEllipse(sx, sy, auraR * 1.4, auraR * 0.55, auraCol, rage ? 0.45 : 0.28)
     }
 
-    // Ground shadow
+    // Grounded 3D directional cast shadow + deep contact AO shadow under the boss
     const shK: f64 = 1.0 - fmin(0.65, dropZ / 300.0)
-    this.dr.ellipse(sx, sy, 34.0 * s * shK, 12.0 * s * shK, 0x050308, 0.7)
+    this.drawCastShadow(this.bossX, this.bossY, 36.0 * s * shK, 95.0 * shK, 0.88)
 
     // Breathing squash-and-stretch + hit flash recoil
     const breath: f64 = dead ? 0.0 : Math.sin(this.nowTime / (rage ? 160.0 : 280.0))
@@ -2046,10 +2193,14 @@ class GameState {
     const sqX: f64 = 1.0 + breath * 0.04 + hitSquash + collapse * 0.25
     const sqY: f64 = 1.0 - breath * 0.04 - hitSquash - collapse * 0.45
 
-    // Tint for dead / enraged / hit-flash feedback over the full-color pixel-art boss sprite
+    // Tint for dead / enraged / hit-flash + atmospheric 3D aerial-perspective fog
     let tint: i32 = dead ? 0x6b6878 : rage ? 0xffb8a0 : 0xffffff
     if (this.bossHitFlash > 0.02 && !dead) {
       tint = rasterMix(tint, 0xffffff, this.bossHitFlash * 0.75)
+    }
+    const bossFog: f64 = this.fogFactor(depth) * 0.72
+    if (bossFog > 0.02) {
+      tint = rasterMix(tint, this.fogColorAt(this.bossX, this.bossY), bossFog)
     }
     const arch: i32 = this.bossKind % 6
     const by: f64 = sy + bob
@@ -2730,9 +2881,9 @@ class GameState {
   }
 
   onScene3D(): void {
-    const hasA: boolean = this.bossId !== toU32(0) || this.hasRumble
-    const ax: f64 = this.hasRumble ? this.rumbleX : this.bossX
-    const ay: f64 = this.hasRumble ? this.rumbleY : this.bossY
+    const hasA: boolean = this.bossAlive || this.hasRumble || this.bossId !== toU32(0)
+    const ax: f64 = this.bossAlive ? this.bossX : this.hasRumble ? this.rumbleX : this.bossX
+    const ay: f64 = this.bossAlive ? this.bossY : this.hasRumble ? this.rumbleY : this.bossY
     const aBiome: i32 = hasA ? biomeAt(ax, ay) : biomeAt(this.myVX, this.myVY)
     const hLookX: f64 = this.myVX + this.camFwdX * 350.0
     const hLookY: f64 = this.myVY + this.camFwdY * 350.0
@@ -2768,9 +2919,9 @@ class GameState {
   }
 
   onDraw(): void {
-    const hasA: boolean = this.bossId !== toU32(0) || this.hasRumble
-    const ax: f64 = this.hasRumble ? this.rumbleX : this.bossX
-    const ay: f64 = this.hasRumble ? this.rumbleY : this.bossY
+    const hasA: boolean = this.bossAlive || this.hasRumble || this.bossId !== toU32(0)
+    const ax: f64 = this.bossAlive ? this.bossX : this.hasRumble ? this.rumbleX : this.bossX
+    const ay: f64 = this.bossAlive ? this.bossY : this.hasRumble ? this.rumbleY : this.bossY
     this.w3d.updateCamera(
       this.myVX,
       this.myVY,
