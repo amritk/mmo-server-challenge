@@ -5,6 +5,7 @@
 // Shares ../src/bosses.ts and ../src/core.ts with the server; talks to
 // tide-bridge at /ws through ./socket.ts.
 import { App, runApp } from "nish/gfx"
+import { gfxPassesReady } from "nish/gfx/pass"
 import { GfxActionMap } from "nish/gfx/actions"
 import { GFX_AXIS_LEFT_X, GFX_AXIS_LEFT_Y, GFX_PAD_NORTH, GFX_PAD_SOUTH, GfxInput, gfxReadInput } from "nish/gfx/input"
 import { GfxStick } from "nish/gfx/touch"
@@ -16,6 +17,7 @@ import { bossEscapeLine, bossName, bossSpawnLine, bossTitle } from "../src/bosse
 import { HOT_RADIUS } from "../src/core"
 import { SPR_CLASS_X, SPR_CLASS_Y, SPR_CRAB_X, SPR_CRAB_Y, SPR_DRAGON_X, SPR_DRAGON_Y, SPR_HAMMER_X, SPR_HAMMER_Y, SPR_ICON_X, SPR_ICON_Y, SPR_LAVA_X, SPR_LAVA_Y, SPR_LICH_X, SPR_LICH_Y, SPR_PILLAR_X, SPR_PILLAR_Y, SPR_ROCK_X, SPR_ROCK_Y, SPR_TITAN_X, SPR_TITAN_Y } from "./art"
 import { Draw, drawSetup } from "./draw"
+import { World3D, terrainHeight } from "./world3d"
 import { SOCKET_CLOSED, SOCKET_IDLE, SOCKET_OPEN, socketConnect, socketReceive, socketSend, socketState } from "nish/host/socket"
 
 // ------------------------------------------------------------ protocol
@@ -404,6 +406,7 @@ class GameState {
   aAttack: i32
   aRun: i32
   dr: Draw
+  w3d: World3D
   winW: f64 = 960.0
   winH: f64 = 540.0
   vw: i32 = 960
@@ -531,6 +534,7 @@ class GameState {
 
   constructor(seed: i32) {
     this.dr = new Draw(960.0, 540.0, 960.0, 540.0)
+    this.w3d = new World3D()
     this.stick = new GfxStick(0, 0, 480, 540, 50.0, 0.15)
     const m = new GfxActionMap()
     this.aMove = m.addAxes("move")
@@ -1350,22 +1354,34 @@ class GameState {
     }
   }
 
-  // Close-up right-behind-character 3rd-person WoW raid camera (~48 deg pitch).
-  // Hero stands prominently in the foreground (y = 0.78 * vh), towering 256x256 boss looms right ahead!
+  // True 3D WebGPU camera projection (exact mat4Perspective * mat4LookAt shared with world3d.ts!)
   horizonY(): f64 {
     return 0.0
   }
 
+  groundY(wx: f64, wy: f64): f64 {
+    const hasA: boolean = this.bossId !== toU32(0) || this.hasRumble
+    const ax: f64 = this.hasRumble ? this.rumbleX : this.bossX
+    const ay: f64 = this.hasRumble ? this.rumbleY : this.bossY
+    return terrainHeight(wx, wy, ax, ay, hasA)
+  }
+
   projDepth(wx: f64, wy: f64): f64 {
+    if (this.w3d.vpReady) {
+      return this.w3d.clipW(wx, this.groundY(wx, wy), wy)
+    }
     return (wx - this.myVX) * this.camFwdX + (wy - this.myVY) * this.camFwdY + 240.0
   }
 
   projScale(depth: f64): f64 {
-    const d: f64 = depth < 80.0 ? 80.0 : depth
-    return 240.0 / d
+    const d: f64 = depth < 60.0 ? 60.0 : depth
+    return 220.0 / d
   }
 
   isoX(wx: f64, wy: f64): f64 {
+    if (this.w3d.vpReady) {
+      return this.w3d.screenX(wx, this.groundY(wx, wy), wy, toF64(this.vw)) + this.shakeOffX
+    }
     const depth: f64 = this.projDepth(wx, wy)
     const lat: f64 = (wx - this.myVX) * this.camRightX + (wy - this.myVY) * this.camRightY
     return toF64(this.vw) * 0.5 + lat * 2.35 * this.projScale(depth) + this.shakeOffX
@@ -1376,6 +1392,9 @@ class GameState {
   }
 
   isoYZ(wx: f64, wy: f64, wz: f64): f64 {
+    if (this.w3d.vpReady) {
+      return this.w3d.screenY(wx, this.groundY(wx, wy) + wz, wy, toF64(this.vh)) + this.shakeOffY
+    }
     const depth: f64 = this.projDepth(wx, wy)
     const ps: f64 = this.projScale(depth)
     return toF64(this.vh) * 0.78 - (depth - 240.0) * 1.88 * ps - wz * 1.95 * ps + this.shakeOffY
@@ -1430,6 +1449,13 @@ class GameState {
         this.zoneBannerUntil = this.nowTime + 3200.0
       }
       this.curBiome = myB
+    }
+
+    // When the real 3D WebGPU pass (world3d.ts) is active, it already rendered the 3D sky,
+    // 3D rolling heightmap terrain, molten lava rivers, 3D boss dais, 3D rune pillars & HDR bloom
+    // directly into GFX_TARGET_SCENE — skip the legacy 2D floor strips!
+    if (this.w3d.ready && gfxPassesReady()) {
+      return
     }
 
     // Horizon biome weights (evaluated slightly ahead of camera so the sky shifts as you approach a border)
@@ -2696,7 +2722,58 @@ class GameState {
     }
   }
 
+  onScene3D(): void {
+    const hasA: boolean = this.bossId !== toU32(0) || this.hasRumble
+    const ax: f64 = this.hasRumble ? this.rumbleX : this.bossX
+    const ay: f64 = this.hasRumble ? this.rumbleY : this.bossY
+    const aBiome: i32 = hasA ? biomeAt(ax, ay) : biomeAt(this.myVX, this.myVY)
+    const hLookX: f64 = this.myVX + this.camFwdX * 350.0
+    const hLookY: f64 = this.myVY + this.camFwdY * 350.0
+    const b0: f64 = biomeWeight(hLookX, hLookY, 0)
+    const b1: f64 = biomeWeight(hLookX, hLookY, 1)
+    const b2: f64 = biomeWeight(hLookX, hLookY, 2)
+    let wr: f64 = 0.0
+    if (this.waveStart > 0) {
+      const ft: f64 = toF64(this.tick) + fmin(1.0, (this.nowTime - this.tickAtMs) / 50.0)
+      const age: f64 = ft - toF64(this.waveStart)
+      if (age >= 0.0 && age * this.waveSpeed <= 270.0) {
+        wr = age * this.waveSpeed
+      }
+    }
+    this.w3d.renderScene(
+      this.myVX,
+      this.myVY,
+      this.camFwdX,
+      this.camFwdY,
+      this.camYaw,
+      this.nowTime / 1000.0,
+      b0,
+      b1,
+      b2,
+      ax,
+      ay,
+      hasA,
+      aBiome,
+      this.waveX,
+      this.waveY,
+      wr
+    )
+  }
+
   onDraw(): void {
+    const hasA: boolean = this.bossId !== toU32(0) || this.hasRumble
+    const ax: f64 = this.hasRumble ? this.rumbleX : this.bossX
+    const ay: f64 = this.hasRumble ? this.rumbleY : this.bossY
+    this.w3d.updateCamera(
+      this.myVX,
+      this.myVY,
+      this.camFwdX,
+      this.camFwdY,
+      ax,
+      ay,
+      hasA,
+      toF64(this.vw) / toF64(this.vh)
+    )
     this.dr = new Draw(this.winW, this.winH, toF64(this.vw), toF64(this.vh))
     if (this.shake > 0.0) {
       this.shakeOffX = this.nextRand() * this.shake * 14.0
@@ -2710,7 +2787,7 @@ class GameState {
     if (this.hasHot) {
       this.drawIsoRing(this.hotX, this.hotY, this.hotR, 0x5c4c28, 1.0)
     }
-    if (this.bossId !== toU32(0) && this.bossAlive) {
+    if (this.bossId !== toU32(0) && this.bossAlive && !(this.w3d.ready && gfxPassesReady())) {
       this.drawIsoRing(this.bossX, this.bossY, REACH, 0x6e2430, 1.0)
     }
     if (this.hasRumble) {
@@ -2927,6 +3004,27 @@ export const step = (): void => {
   }
 }
 
+export const setup = (): void => {
+  const g: GameState | null = ROOT[0]
+  if (g !== null) {
+    g.w3d.setup()
+  }
+}
+
+export const scene = (_alpha: f64): void => {
+  const g: GameState | null = ROOT[0]
+  if (g !== null) {
+    g.onScene3D()
+  }
+}
+
+export const post = (_alpha: f64): void => {
+  const g: GameState | null = ROOT[0]
+  if (g !== null) {
+    g.w3d.renderPost()
+  }
+}
+
 export const draw = (_alpha: f64): void => {
   const g: GameState | null = ROOT[0]
   if (g !== null) {
@@ -2941,6 +3039,9 @@ export const start = (): i32 => {
   addSounds()
   const app = new App(draw)
   app.step = step
+  app.setup = setup
+  app.scene = scene
+  app.post = post
   app.title = "Ping of Doom"
   app.width = 1280
   app.height = 720
