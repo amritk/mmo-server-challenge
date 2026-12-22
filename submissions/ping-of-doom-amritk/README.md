@@ -13,7 +13,8 @@ when defeated; the extensions are in [docs/PROTOCOL.md](docs/PROTOCOL.md). The
 browser client is Nish too: [client/main.ts](client/main.ts) + [client/world3d.ts](client/world3d.ts) is a full 3D `nish/gfx` game, built by
 `build.sh` to `web/wasm/` and run by `nish/page/gfx` on WebGPU. It renders a 3-biome 3D heightmap continent
 (Volcanic Caldera, Emerald Plains, Twilight Voidwood) with HDR bloom, volumetric boss sky beacons,
-4 runic Aegis cover monoliths, articulated 3D CC0 KayKit heroes (`web/heroes3d.bin`, `web/kaykit-atlas.png`)
+4 runic Aegis cover monoliths, articulated 3D CC0 KayKit heroes (`web/heroes3d.bin`, `web/kaykit-atlas.png`),
+towering depth-tested 3D KayKit Skeleton raid bosses (`web/bosses3d.bin`, `web/kaykit-boss-tex.png`),
 and 3D KayKit forest trees/boulders/crags (`web/props3d.bin`), 4 Ping/HTTP-themed classes
 (TCP Knight, Socket Mage, Packet Ranger, Proxy Cleric) with WoW-style cast bars, 3D AoE telegraphs,
 third-person pointer-lock mouse turning, scroll zoom, and `Shift` sprint (`C_SPRINT`), plus `GfxActionMap`
