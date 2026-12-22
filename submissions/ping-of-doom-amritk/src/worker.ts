@@ -44,8 +44,9 @@ const SEG: i32 = 1395
 const BATCH: i32 = 64
 const RECV_BATCH: i32 = 64
 const RECV_STRIDE: i32 = 2048
-/** The shared output buffer: players are packed back to back until it is flushed. */
-const OUT_CAP: i32 = SEG * 8192
+/** Small L2-resident output buffer (~446 KB): flushed frequently so sends hit L2 instead of DRAM. */
+const OUT_CAP: i32 = SEG * 384
+const OUT_FLUSH_AT: i32 = SEG * 192
 const SEED_SALT: u64 = 0x5eed12349abcdef1
 const FNV_PRIME: u64 = 0x100000001b3
 /** Every fourth bit: shifted left by a phase p, the slots `s % 4 == p` of a 64-slot word. */
@@ -118,10 +119,12 @@ const RESEND_MAX: i32 = 4
 /** Reliable messages a player may have unacked before it is dropped. */
 const RELQ: i32 = 128
 
-// The grid: 50-unit cells, one grid per phase, keyed (phase, row, column).
-const CELL: f64 = 50
-const GRID: i32 = 200
-const BUCKETS: i32 = 4 * GRID * GRID
+// The grid: 32-unit cells, single world grid (viewer-staggered heavy ticks, whole-cell copies).
+const CELL: f32 = 32
+const INV_CELL: f32 = 0.03125
+const GRID: i32 = 313
+const BUCKETS: i32 = GRID * GRID
+const HIST: i32 = 5
 
 
 export class Config {
@@ -132,11 +135,9 @@ export class Config {
   ports: i32 = 16
   shareAll: boolean = false
   seed: u64 = 1
-  chunks: i32 = 32768
+  chunks: i32 = 65536
   sockBuf: i32 = 16777216
 }
-
-const INV_CELL: f32 = 0.02
 
 const cellOf = (v: f32): i32 => {
   let c: i32 = toI32(v * INV_CELL)
@@ -257,15 +258,23 @@ export class Worker {
   gslot: i32[]
   grec: u8[]
 
-  // views (phase-major: 4 contiguous per-phase bitsets, 1 KB/player/phase instead of 4 KB)
-  vis: u64[]
-  wpp: i32
-  vStride: i32
-  vsum: u64[]
-  spp: i32
-  sStride: i32
-  seen: u64[]
-  emit: i32[]
+  // views: 5-tick world history + whole-cell contiguous runs (zero vis[] bitset!)
+  histId: u32[]
+  histX: f32[]
+  histY: f32[]
+  joinTick: i32[]
+  joinRing: i32[]
+  joinRingN: i32[]
+  leaveRingId: u32[]
+  leaveRingG: i32[]
+  leaveRingN: i32[]
+  lastFullTick: i32[]
+  ownJoinTick: i32[]
+  ownHistX: f32[]
+  ownHistY: f32[]
+  runStart: i32[]
+  runLen: i32[]
+  runN: i32 = 0
   emitN: i32 = 0
   leaves: u32[]
   leavesN: i32 = 0
@@ -442,14 +451,21 @@ export class Worker {
     this.chatX = new Array<f32>(16)
     this.chatY = new Array<f32>(16)
 
-    this.wpp = toI32((gs + 255) / 256)
-    this.vStride = cap * this.wpp
-    this.vis = new Array<u64>(4 * this.vStride)
-    this.spp = toI32((this.wpp + 63) / 64)
-    this.sStride = cap * this.spp
-    this.vsum = new Array<u64>(4 * this.sStride)
-    this.seen = new Array<u64>(this.wpp)
-    this.emit = new Array<i32>(gs + 1)
+    this.histId = new Array<u32>(HIST * gs)
+    this.histX = new Array<f32>(HIST * gs)
+    this.histY = new Array<f32>(HIST * gs)
+    this.joinTick = new Array<i32>(gs)
+    this.joinRing = new Array<i32>(4 * gs)
+    this.joinRingN = new Array<i32>(4)
+    this.leaveRingId = new Array<u32>(4 * gs)
+    this.leaveRingG = new Array<i32>(4 * gs)
+    this.leaveRingN = new Array<i32>(4)
+    this.lastFullTick = new Array<i32>(cap)
+    this.ownJoinTick = new Array<i32>(cap)
+    this.ownHistX = new Array<f32>(HIST * cap)
+    this.ownHistY = new Array<f32>(HIST * cap)
+    this.runStart = new Array<i32>(gs + 1)
+    this.runLen = new Array<i32>(gs + 1)
     this.leaves = new Array<u32>(gs + 1)
     this.out = new Array<u8>(OUT_CAP)
     this.zeros = new Array<u8>(SEG)
@@ -674,16 +690,8 @@ export class Worker {
     this.waveHit[l] = 0
     this.buffStacks[l] = 0
     this.buffUntil[l] = 0
-    for (let p: i32 = 0; p < 4; p++) {
-      const base: i32 = p * this.vStride + l * this.wpp
-      for (let i: i32 = 0; i < this.wpp; i++) {
-        this.vis[base + i] = 0
-      }
-      const sb: i32 = p * this.sStride + l * this.spp
-      for (let i: i32 = 0; i < this.spp; i++) {
-        this.vsum[sb + i] = 0
-      }
-    }
+    this.lastFullTick[l] = -1
+    this.ownJoinTick[l] = this.tick
     return l
   }
 
@@ -877,6 +885,8 @@ export class Worker {
     this.region.write(this.lay.name(g), rec, 0, NAME_REC)
 
     this.state[l] = ST_JOINED
+    this.lastFullTick[l] = -1
+    this.ownJoinTick[l] = this.tick
     this.px[l] = toF32(toF64(100) + toF64(9800) * this.rng.f64())
     this.py[l] = toF32(toF64(100) + toF64(9800) * this.rng.f64())
     // WELCOME id, tick, x, y, name
@@ -1336,6 +1346,9 @@ export class Worker {
   phaseA(): void {
     const par: i32 = this.tick & 1
     const po: u8[] = this.posOut
+    const ohOff: i32 = (this.tick % HIST) * this.cap
+    const ohx: f32[] = this.ownHistX
+    const ohy: f32[] = this.ownHistY
     for (let l: i32 = 0; l < this.hw; l++) {
       const o: i32 = l * POS_REC
       const st: i32 = this.state[l]
@@ -1354,6 +1367,8 @@ export class Worker {
           this.px[l] = stepAxis(this.px[l], ddx * sp)
           this.py[l] = stepAxis(this.py[l], ddy * sp)
         }
+        uncheckedSet(ohx, ohOff + l, this.px[l])
+        uncheckedSet(ohy, ohOff + l, this.py[l])
         put32(po, o, this.sess[l])
         putF32(po, o + 4, this.px[l])
         putF32(po, o + 8, this.py[l])
@@ -1410,22 +1425,48 @@ export class Worker {
   gather(): void {
     const par: i32 = this.tick & 1
     const cap: i32 = this.cap
+    const gs: i32 = this.gs
+    const curSlot: i32 = (this.tick % HIST) * gs
+    const prevSlot: i32 = ((this.tick + HIST - 1) % HIST) * gs
+    const hasPrev: boolean = this.tick > 0
+    const rSlot: i32 = this.tick & 3
+    const rBase: i32 = rSlot * gs
+    let jn: i32 = 0
+    let lvn: i32 = 0
+    const hid: u32[] = this.histId
+    const hx: f32[] = this.histX
+    const hy: f32[] = this.histY
+    const jtk: i32[] = this.joinTick
+    const jring: i32[] = this.joinRing
+    const lrid: u32[] = this.leaveRingId
+    const lrg: i32[] = this.leaveRingG
     const st: i32[] = this.bstart
     for (let b: i32 = 0; b <= BUCKETS; b++) {
       uncheckedSet(st, b, 0)
     }
     for (let j: i32 = 0; j < this.lay.workers; j++) {
       const hw: i32 = this.region.loadI32(HDR_HW + 8 * j, ACQUIRE)
+      const gBase: i32 = j * cap
       // slots past a worker's high-water mark were never written: clear them
       for (let l: i32 = hw; l < this.whw[j]; l++) {
-        this.walive[j * cap + l] = 0
-        this.wid[j * cap + l] = 0
+        const g: i32 = gBase + l
+        uncheckedSet(this.walive, g, toU8(0))
+        uncheckedSet(this.wid, g, toU32(0))
+        uncheckedSet(hid, curSlot + g, toU32(0))
+        if (hasPrev) {
+          const pid: u32 = uncheckedGet(hid, prevSlot + g)
+          if (pid !== toU32(0)) {
+            uncheckedSet(lrid, rBase + lvn, pid)
+            uncheckedSet(lrg, rBase + lvn, g)
+            lvn = lvn + 1
+          }
+        }
       }
       this.whw[j] = hw
       if (hw === 0) {
         continue
       }
-      this.region.read(this.lay.pos(par, j * cap), this.posIn, j * cap * POS_REC, hw * POS_REC)
+      this.region.read(this.lay.pos(par, gBase), this.posIn, gBase * POS_REC, hw * POS_REC)
       const pin0: u8[] = this.posIn
       const wida: u32[] = this.wid
       const wal: u8[] = this.walive
@@ -1434,7 +1475,6 @@ export class Worker {
       const wfla: u8[] = this.wfl
       const gca: i32[] = this.gcell
       const ncid: u32[] = this.nameCacheId
-      const gBase: i32 = j * cap
       for (let l: i32 = 0; l < hw; l++) {
         const g: i32 = gBase + l
         const o: i32 = g * POS_REC
@@ -1442,7 +1482,14 @@ export class Worker {
         uncheckedSet(wida, g, id)
         const alive: u8 = uncheckedGet(pin0, o + 13)
         uncheckedSet(wal, g, alive)
+        const pid: u32 = hasPrev ? uncheckedGet(hid, prevSlot + g) : toU32(0)
         if (alive === 0) {
+          uncheckedSet(hid, curSlot + g, toU32(0))
+          if (pid !== toU32(0)) {
+            uncheckedSet(lrid, rBase + lvn, pid)
+            uncheckedSet(lrg, rBase + lvn, g)
+            lvn = lvn + 1
+          }
           continue
         }
         const x: f32 = getF32(pin0, o + 4)
@@ -1450,7 +1497,20 @@ export class Worker {
         uncheckedSet(wxa, g, x)
         uncheckedSet(wya, g, y)
         uncheckedSet(wfla, g, uncheckedGet(pin0, o + 12))
-        const b: i32 = ((g & 3) * GRID + cellOf(y)) * GRID + cellOf(x)
+        uncheckedSet(hid, curSlot + g, id)
+        uncheckedSet(hx, curSlot + g, x)
+        uncheckedSet(hy, curSlot + g, y)
+        if (pid !== id) {
+          uncheckedSet(jtk, g, this.tick)
+          uncheckedSet(jring, rBase + jn, g)
+          jn = jn + 1
+          if (pid !== toU32(0)) {
+            uncheckedSet(lrid, rBase + lvn, pid)
+            uncheckedSet(lrg, rBase + lvn, g)
+            lvn = lvn + 1
+          }
+        }
+        const b: i32 = cellOf(y) * GRID + cellOf(x)
         uncheckedSet(gca, g, b)
         uncheckedSet(st, b + 1, uncheckedGet(st, b + 1) + 1)
         if (uncheckedGet(ncid, g) !== id) {
@@ -1459,6 +1519,8 @@ export class Worker {
         }
       }
     }
+    this.joinRingN[rSlot] = jn
+    this.leaveRingN[rSlot] = lvn
     // inclusive prefix sums: st[b + 1] is the end of bucket b, then a
     // scatter from the back leaves st[b] at bucket b's start
     for (let b: i32 = 0; b < BUCKETS; b++) {
@@ -1805,267 +1867,433 @@ export class Worker {
     }
   }
 
+  /** True if player `g` (with `id`) was within 50u of viewer `l` on any light tick in `[fromT, toT)`. */
+  seenNear(l: i32, g: i32, id: u32, fromT: i32, toT: i32): boolean {
+    const gs: i32 = this.gs
+    const cap: i32 = this.cap
+    const hid: u32[] = this.histId
+    const hx: f32[] = this.histX
+    const hy: f32[] = this.histY
+    const ohx: f32[] = this.ownHistX
+    const ohy: f32[] = this.ownHistY
+    for (let s: i32 = fromT; s < toT; s++) {
+      const slot: i32 = s % HIST
+      const ho: i32 = slot * gs + g
+      if (uncheckedGet(hid, ho) !== id) {
+        continue
+      }
+      const dx: f32 = uncheckedGet(hx, ho) - uncheckedGet(ohx, slot * cap + l)
+      const dy: f32 = uncheckedGet(hy, ho) - uncheckedGet(ohy, slot * cap + l)
+      if (dx * dx + dy * dy <= toF32(2500)) {
+        return true
+      }
+    }
+    return false
+  }
+
   view(l: i32): void {
     const NEAR2: f32 = 2500
     const AOI2: f32 = 22500
-    const KEEP2: f32 = 22500
     const self: i32 = this.me * this.cap + l
-    const selfPh: i32 = self & 3
     const x: f32 = this.px[l]
     const y: f32 = this.py[l]
-    const due: i32 = this.tick & 3
-    const dueBase: i32 = due * this.vStride + l * this.wpp
-    const sbaseDue: i32 = due * this.sStride + l * this.spp
+    const heavy: boolean = (l & 3) === (this.tick & 3)
+    const ft: i32 = this.lastFullTick[l]
+    const jtOwn: i32 = this.ownJoinTick[l]
     const st: i32[] = this.bstart
     const gxa: f32[] = this.gx
     const gya: f32[] = this.gy
     const gsl: i32[] = this.gslot
-    const vis: u64[] = this.vis
-    const vsum: u64[] = this.vsum
-    const seen: u64[] = this.seen
-    for (let i: i32 = 0; i < this.wpp; i++) {
-      uncheckedSet(seen, i, toU64(0))
-    }
-    const emit: i32[] = this.emit
+    const wida: u32[] = this.wid
+    const hid: u32[] = this.histId
+    const hx: f32[] = this.histX
+    const hy: f32[] = this.histY
+    const rStart: i32[] = this.runStart
+    const rLen: i32[] = this.runLen
+    const leaves: u32[] = this.leaves
+    let rn: i32 = 0
     let en: i32 = 0
+    let ln: i32 = 0
     const cr: i32 = cellOf(y)
     const cc: i32 = cellOf(x)
-    const nr0: i32 = cr > 0 ? cr - 1 : 0
-    const nr1: i32 = cr < GRID - 1 ? cr + 1 : GRID - 1
-    const nc0: i32 = cc > 0 ? cc - 1 : 0
-    const nc1: i32 = cc < GRID - 1 ? cc + 1 : GRID - 1
-    // Precompute exact 50u circle-chord column spans for up to 3 rows (nr0..nr1)
-    let rA: i32 = -1
-    let c0A: i32 = 0
-    let c1A: i32 = -1
-    let rB: i32 = -1
-    let c0B: i32 = 0
-    let c1B: i32 = -1
-    let rC: i32 = -1
-    let c0C: i32 = 0
-    let c1C: i32 = -1
-    for (let r: i32 = nr0; r <= nr1; r++) {
-      let ndy: f32 = 0
-      if (r < cr) {
-        ndy = y - toF32((r + 1) * 50)
-      } else if (r > cr) {
-        ndy = toF32(r * 50) - y
-      }
-      const nrem2: f32 = NEAR2 - ndy * ndy
-      if (nrem2 < toF32(0)) {
-        continue
-      }
-      const nMaxDx: f32 = toF32(Math.sqrt(toF64(nrem2)))
-      const rc0: i32 = cellOf(x - nMaxDx)
-      const rc1: i32 = cellOf(x + nMaxDx)
-      if (rA < 0) {
-        rA = r
-        c0A = rc0
-        c1A = rc1
-      } else if (rB < 0) {
-        rB = r
-        c0B = rc0
-        c1B = rc1
-      } else {
-        rC = r
-        c0C = rc0
-        c1C = rc1
-      }
-    }
-    // near (non-due phases): phase-outer scan keeps bstart/gx/gy/gslot/vis/vsum sequential & emit[] runs contiguous
-    for (let ph: i32 = 0; ph < 4; ph++) {
-      if (ph === due) {
-        continue
-      }
-      const phBase: i32 = ph * this.vStride + l * this.wpp
-      const phSBase: i32 = ph * this.sStride + l * this.spp
-      const phGrid: i32 = ph * GRID * GRID
-      const checkSelf: boolean = ph === selfPh
-      for (let ri: i32 = 0; ri < 3; ri++) {
-        const r: i32 = ri === 0 ? rA : ri === 1 ? rB : rC
-        if (r < 0) {
-          break
-        }
-        const rc0: i32 = ri === 0 ? c0A : ri === 1 ? c0B : c0C
-        const rc1: i32 = ri === 0 ? c1A : ri === 1 ? c1B : c1C
-        const kb: i32 = phGrid + r * GRID
-        const a: i32 = uncheckedGet(st, kb + rc0)
-        const b: i32 = uncheckedGet(st, kb + rc1 + 1)
-        for (let k: i32 = a; k < b; k++) {
-          const ex: f32 = uncheckedGet(gxa, k) - x
-          const ey: f32 = uncheckedGet(gya, k) - y
-          if (ex * ex + ey * ey > NEAR2) {
-            continue
-          }
-          const g: i32 = uncheckedGet(gsl, k)
-          if (checkSelf && g === self) {
-            continue
-          }
-          const widx: i32 = g >> 8
-          const wi: i32 = phBase + widx
-          const bit: u64 = toU64(1) << toU64((g >> 2) & 63)
-          const word: u64 = uncheckedGet(vis, wi)
-          if ((word & bit) === toU64(0)) {
-            uncheckedSet(vis, wi, word | bit)
-            const si: i32 = phSBase + (widx >> 6)
-            uncheckedSet(vsum, si, uncheckedGet(vsum, si) | (toU64(1) << toU64(widx & 63)))
-            this.infoTo(l, g)
-          }
-          uncheckedSet(emit, en, k)
-          en = en + 1
-        }
-      }
-    }
-    // interior 3x3 of the due phase: every point in these cells is < 100*sqrt(2) = 141.4 < 150,
-    // so every player here is guaranteed in view with no distance check needed
-    const dueCheckSelf: boolean = due === selfPh
-    for (let r: i32 = nr0; r <= nr1; r++) {
-      const kb: i32 = (due * GRID + r) * GRID
-      const a: i32 = uncheckedGet(st, kb + nc0)
-      const b: i32 = uncheckedGet(st, kb + nc1 + 1)
-      for (let k: i32 = a; k < b; k++) {
-        const g: i32 = uncheckedGet(gsl, k)
-        if (dueCheckSelf && g === self) {
-          continue
-        }
-        const widx: i32 = g >> 8
-        const wi: i32 = dueBase + widx
-        const bit: u64 = toU64(1) << toU64((g >> 2) & 63)
-        const word: u64 = uncheckedGet(vis, wi)
-        if ((word & bit) === toU64(0)) {
-          uncheckedSet(vis, wi, word | bit)
-          const si: i32 = sbaseDue + (widx >> 6)
-          uncheckedSet(vsum, si, uncheckedGet(vsum, si) | (toU64(1) << toU64(widx & 63)))
-          this.infoTo(l, g)
-        }
-        uncheckedSet(seen, widx, uncheckedGet(seen, widx) | bit)
-        uncheckedSet(emit, en, k)
-        en = en + 1
-      }
-    }
-    // far ring of the due phase (outside the 3x3 interior, so strictly > 50): within 150
-    {
-      const r0: i32 = cellOf(y - 150)
-      const r1: i32 = cellOf(y + 150)
+
+    if (!heavy) {
+      // LIGHT TICK (75% of viewers): only scan <= 50u!
+      const r0: i32 = cellOf(y - toF32(50))
+      const r1: i32 = cellOf(y + toF32(50))
+      const lightFrom: i32 = ft >= 0 ? ft + 1 : jtOwn
       for (let r: i32 = r0; r <= r1; r++) {
-        // tighten horizontal column span to the exact circle chord for row `r` (skips empty corner cells)
-        let rdy: f32 = 0
-        if (r < cr) {
-          rdy = y - toF32((r + 1) * 50)
-        } else if (r > cr) {
-          rdy = toF32(r * 50) - y
+        const ry0: f32 = toF32(r) * CELL
+        const ry1: f32 = ry0 + CELL
+        let ndy: f32 = 0
+        if (y < ry0) {
+          ndy = ry0 - y
+        } else if (y > ry1) {
+          ndy = y - ry1
         }
-        const rem2: f32 = KEEP2 - rdy * rdy
+        const rem2: f32 = NEAR2 - ndy * ndy
         if (rem2 < toF32(0)) {
           continue
         }
         const maxDx: f32 = toF32(Math.sqrt(toF64(rem2)))
         const c0: i32 = cellOf(x - maxDx)
         const c1: i32 = cellOf(x + maxDx)
-        const kb: i32 = (due * GRID + r) * GRID
-        const inMid: boolean = r >= nr0 && r <= nr1
-        for (let pass: i32 = 0; pass < 2; pass++) {
-          let sc0: i32 = c0
-          let sc1: i32 = c1
-          if (inMid) {
-            if (pass === 0) {
-              sc1 = nc0 - 1
-            } else {
-              sc0 = nc1 + 1
-            }
-          } else if (pass === 1) {
-            break
-          }
-          if (sc0 > sc1) {
+        const fdy0: f32 = y - ry0 < toF32(0) ? ry0 - y : y - ry0
+        const fdy1: f32 = y - ry1 < toF32(0) ? ry1 - y : y - ry1
+        const farDy: f32 = fdy0 > fdy1 ? fdy0 : fdy1
+        const farDy2: f32 = farDy * farDy
+        const rowBase: i32 = r * GRID
+        for (let c: i32 = c0; c <= c1; c++) {
+          const a: i32 = uncheckedGet(st, rowBase + c)
+          const b: i32 = uncheckedGet(st, rowBase + c + 1)
+          if (a === b) {
             continue
           }
-          const a: i32 = uncheckedGet(st, kb + sc0)
-          const b: i32 = uncheckedGet(st, kb + sc1 + 1)
-          for (let k: i32 = a; k < b; k++) {
-            const ex: f32 = uncheckedGet(gxa, k) - x
-            const ey: f32 = uncheckedGet(gya, k) - y
-            if (ex * ex + ey * ey > KEEP2) {
-              continue
+          const cx0: f32 = toF32(c) * CELL
+          const cx1: f32 = cx0 + CELL
+          const fdx0: f32 = x - cx0 < toF32(0) ? cx0 - x : x - cx0
+          const fdx1: f32 = x - cx1 < toF32(0) ? cx1 - x : x - cx1
+          const farDx: f32 = fdx0 > fdx1 ? fdx0 : fdx1
+          const whole: boolean = farDx * farDx + farDy2 <= NEAR2
+          if (whole && (r !== cr || c !== cc)) {
+            // Entire cell is <= 50u and doesn't contain self: emit as 1 contiguous run!
+            if (rn > 0 && uncheckedGet(rStart, rn - 1) + uncheckedGet(rLen, rn - 1) === a) {
+              uncheckedSet(rLen, rn - 1, uncheckedGet(rLen, rn - 1) + (b - a))
+            } else {
+              uncheckedSet(rStart, rn, a)
+              uncheckedSet(rLen, rn, b - a)
+              rn = rn + 1
             }
-            const g: i32 = uncheckedGet(gsl, k)
-            const widx: i32 = g >> 8
-            const wi: i32 = dueBase + widx
-            const bit: u64 = toU64(1) << toU64((g >> 2) & 63)
-            const word: u64 = uncheckedGet(vis, wi)
-            if ((word & bit) === toU64(0)) {
-              uncheckedSet(vis, wi, word | bit)
-              const si: i32 = sbaseDue + (widx >> 6)
-              uncheckedSet(vsum, si, uncheckedGet(vsum, si) | (toU64(1) << toU64(widx & 63)))
-              this.infoTo(l, g)
+            en = en + (b - a)
+            if (ft < 0) {
+              for (let k: i32 = a; k < b; k++) {
+                const g: i32 = uncheckedGet(gsl, k)
+                const id: u32 = uncheckedGet(wida, g)
+                if (!this.seenNear(l, g, id, lightFrom, this.tick)) {
+                  this.infoTo(l, g)
+                }
+              }
             }
-            uncheckedSet(seen, widx, uncheckedGet(seen, widx) | bit)
-            uncheckedSet(emit, en, k)
-            en = en + 1
+          } else {
+            for (let k: i32 = a; k < b; k++) {
+              if (!whole) {
+                const ex: f32 = uncheckedGet(gxa, k) - x
+                const ey: f32 = uncheckedGet(gya, k) - y
+                if (ex * ex + ey * ey > NEAR2) {
+                  continue
+                }
+              }
+              const g: i32 = uncheckedGet(gsl, k)
+              if (g === self) {
+                continue
+              }
+              if (ft < 0) {
+                const id: u32 = uncheckedGet(wida, g)
+                if (!this.seenNear(l, g, id, lightFrom, this.tick)) {
+                  this.infoTo(l, g)
+                }
+              }
+              if (rn > 0 && uncheckedGet(rStart, rn - 1) + uncheckedGet(rLen, rn - 1) === k) {
+                uncheckedSet(rLen, rn - 1, uncheckedGet(rLen, rn - 1) + 1)
+              } else {
+                uncheckedSet(rStart, rn, k)
+                uncheckedSet(rLen, rn, 1)
+                rn = rn + 1
+              }
+              en = en + 1
+            }
           }
         }
       }
+      // If viewer already had a full tick (ft >= 0), the ONLY players who can be new in <= 50u are recent joins (joinTick > ft)!
+      if (ft >= 0) {
+        const gs: i32 = this.gs
+        const jring: i32[] = this.joinRing
+        const wxa: f32[] = this.wx
+        const wya: f32[] = this.wy
+        const wal: u8[] = this.walive
+        const jtk: i32[] = this.joinTick
+        for (let s: i32 = ft + 1; s <= this.tick; s++) {
+          const rs: i32 = s & 3
+          const jcnt: i32 = this.joinRingN[rs]
+          const rb: i32 = rs * gs
+          for (let qi: i32 = 0; qi < jcnt; qi++) {
+            const g: i32 = uncheckedGet(jring, rb + qi)
+            if (g === self || uncheckedGet(wal, g) === 0 || uncheckedGet(jtk, g) !== s) {
+              continue
+            }
+            const ex: f32 = uncheckedGet(wxa, g) - x
+            const ey: f32 = uncheckedGet(wya, g) - y
+            if (ex * ex + ey * ey <= NEAR2) {
+              const id: u32 = uncheckedGet(wida, g)
+              if (!this.seenNear(l, g, id, lightFrom, this.tick)) {
+                this.infoTo(l, g)
+              }
+            }
+          }
+        }
+      }
+    } else {
+      // HEAVY TICK (25% of viewers): full 150u AOI + whole-cell contiguous copy + history-based INFO & LEAVE!
+      const hasOld: boolean = ft >= 0
+      const oldSlot: i32 = hasOld ? ft % HIST : 0
+      const oldOff: i32 = oldSlot * this.gs
+      const oldX: f32 = hasOld ? uncheckedGet(this.ownHistX, oldSlot * this.cap + l) : x
+      const oldY: f32 = hasOld ? uncheckedGet(this.ownHistY, oldSlot * this.cap + l) : y
+      const lightFrom: i32 = hasOld ? ft + 1 : jtOwn
+      const vdx: f32 = x - oldX
+      const vdy: f32 = y - oldY
+      const vMove: f32 = hasOld ? toF32(Math.sqrt(toF64(vdx * vdx + vdy * vdy))) : toF32(0)
+      const otherMax: f32 = toF32(20.1)
+      const scanR: f32 = hasOld ? toF32(150) + vMove + otherMax : toF32(150)
+      const scanR2: f32 = scanR * scanR
+      const r0: i32 = cellOf(y - scanR)
+      const r1: i32 = cellOf(y + scanR)
+      const safeR: f32 = toF32(150) - vMove - otherMax
+      const safeIn2: f32 = safeR > toF32(0) ? safeR * safeR : toF32(0)
+
+      for (let r: i32 = r0; r <= r1; r++) {
+        const ry0: f32 = toF32(r) * CELL
+        const ry1: f32 = ry0 + CELL
+        let ndy: f32 = 0
+        if (y < ry0) {
+          ndy = ry0 - y
+        } else if (y > ry1) {
+          ndy = y - ry1
+        }
+        const rem2: f32 = scanR2 - ndy * ndy
+        if (rem2 < toF32(0)) {
+          continue
+        }
+        const maxDx: f32 = toF32(Math.sqrt(toF64(rem2)))
+        const c0: i32 = cellOf(x - maxDx)
+        const c1: i32 = cellOf(x + maxDx)
+        const ndy2: f32 = ndy * ndy
+        const fdy0: f32 = y - ry0 < toF32(0) ? ry0 - y : y - ry0
+        const fdy1: f32 = y - ry1 < toF32(0) ? ry1 - y : y - ry1
+        const farDy: f32 = fdy0 > fdy1 ? fdy0 : fdy1
+        const farDy2: f32 = farDy * farDy
+        const rowBase: i32 = r * GRID
+
+        for (let c: i32 = c0; c <= c1; c++) {
+          const a: i32 = uncheckedGet(st, rowBase + c)
+          const b: i32 = uncheckedGet(st, rowBase + c + 1)
+          if (a === b) {
+            continue
+          }
+          const cx0: f32 = toF32(c) * CELL
+          const cx1: f32 = cx0 + CELL
+          let ndx: f32 = 0
+          if (x < cx0) {
+            ndx = cx0 - x
+          } else if (x > cx1) {
+            ndx = x - cx1
+          }
+          const nearD2: f32 = ndx * ndx + ndy2
+          if (nearD2 > scanR2) {
+            continue
+          }
+          const fdx0: f32 = x - cx0 < toF32(0) ? cx0 - x : x - cx0
+          const fdx1: f32 = x - cx1 < toF32(0) ? cx1 - x : x - cx1
+          const farDx: f32 = fdx0 > fdx1 ? fdx0 : fdx1
+          const farD2: f32 = farDx * farDx + farDy2
+
+          if (farD2 <= AOI2) {
+            // WHOLLY INSIDE 150u! Emit ENTIRE cell as 1 contiguous run (zero per-player distance checks!)
+            if (r === cr && c === cc) {
+              // Split around self
+              for (let k: i32 = a; k < b; k++) {
+                const g: i32 = uncheckedGet(gsl, k)
+                if (g === self) {
+                  continue
+                }
+                if (rn > 0 && uncheckedGet(rStart, rn - 1) + uncheckedGet(rLen, rn - 1) === k) {
+                  uncheckedSet(rLen, rn - 1, uncheckedGet(rLen, rn - 1) + 1)
+                } else {
+                  uncheckedSet(rStart, rn, k)
+                  uncheckedSet(rLen, rn, 1)
+                  rn = rn + 1
+                }
+                en = en + 1
+              }
+            } else {
+              if (rn > 0 && uncheckedGet(rStart, rn - 1) + uncheckedGet(rLen, rn - 1) === a) {
+                uncheckedSet(rLen, rn - 1, uncheckedGet(rLen, rn - 1) + (b - a))
+              } else {
+                uncheckedSet(rStart, rn, a)
+                uncheckedSet(rLen, rn, b - a)
+                rn = rn + 1
+              }
+              en = en + (b - a)
+            }
+            // INFO check: ZERO work if hasOld && farD2 <= safeIn2 (110u)!
+            if (!hasOld) {
+              for (let k: i32 = a; k < b; k++) {
+                const g: i32 = uncheckedGet(gsl, k)
+                if (g === self) {
+                  continue
+                }
+                const id: u32 = uncheckedGet(wida, g)
+                if (!this.seenNear(l, g, id, lightFrom, this.tick)) {
+                  this.infoTo(l, g)
+                }
+              }
+            } else if (farD2 > safeIn2) {
+              for (let k: i32 = a; k < b; k++) {
+                const g: i32 = uncheckedGet(gsl, k)
+                const id: u32 = uncheckedGet(wida, g)
+                const ho: i32 = oldOff + g
+                if (uncheckedGet(hid, ho) === id) {
+                  const odx: f32 = uncheckedGet(hx, ho) - oldX
+                  const ody: f32 = uncheckedGet(hy, ho) - oldY
+                  if (odx * odx + ody * ody > AOI2) {
+                    this.infoTo(l, g)
+                  }
+                }
+              }
+            }
+          } else if (nearD2 <= AOI2) {
+            // BOUNDARY CELL (straddles 150u): per-player check for STATE + INFO + LEAVE
+            for (let k: i32 = a; k < b; k++) {
+              const ex: f32 = uncheckedGet(gxa, k) - x
+              const ey: f32 = uncheckedGet(gya, k) - y
+              const d2: f32 = ex * ex + ey * ey
+              const g: i32 = uncheckedGet(gsl, k)
+              const id: u32 = uncheckedGet(wida, g)
+              if (d2 <= AOI2) {
+                if (rn > 0 && uncheckedGet(rStart, rn - 1) + uncheckedGet(rLen, rn - 1) === k) {
+                  uncheckedSet(rLen, rn - 1, uncheckedGet(rLen, rn - 1) + 1)
+                } else {
+                  uncheckedSet(rStart, rn, k)
+                  uncheckedSet(rLen, rn, 1)
+                  rn = rn + 1
+                }
+                en = en + 1
+                if (!hasOld) {
+                  if (!this.seenNear(l, g, id, lightFrom, this.tick)) {
+                    this.infoTo(l, g)
+                  }
+                } else {
+                  const ho: i32 = oldOff + g
+                  if (uncheckedGet(hid, ho) === id) {
+                    const odx: f32 = uncheckedGet(hx, ho) - oldX
+                    const ody: f32 = uncheckedGet(hy, ho) - oldY
+                    if (odx * odx + ody * ody > AOI2) {
+                      this.infoTo(l, g)
+                    }
+                  }
+                }
+              } else if (hasOld) {
+                const ho: i32 = oldOff + g
+                if (uncheckedGet(hid, ho) === id) {
+                  const odx: f32 = uncheckedGet(hx, ho) - oldX
+                  const ody: f32 = uncheckedGet(hy, ho) - oldY
+                  if (odx * odx + ody * ody <= AOI2) {
+                    uncheckedSet(leaves, ln, id)
+                    ln = ln + 1
+                  }
+                }
+              }
+            }
+          } else if (hasOld) {
+            // OUTER LEAVE RING (150u .. 190u): check if anyone was <= 150u at t-4
+            for (let k: i32 = a; k < b; k++) {
+              const g: i32 = uncheckedGet(gsl, k)
+              const id: u32 = uncheckedGet(wida, g)
+              const ho: i32 = oldOff + g
+              if (uncheckedGet(hid, ho) === id) {
+                const odx: f32 = uncheckedGet(hx, ho) - oldX
+                const ody: f32 = uncheckedGet(hy, ho) - oldY
+                if (odx * odx + ody * ody <= AOI2) {
+                  uncheckedSet(leaves, ln, id)
+                  ln = ln + 1
+                }
+              }
+            }
+          }
+        }
+      }
+
+      // Recent joins & disconnects over (ft, this.tick]
+      if (hasOld) {
+        const gs: i32 = this.gs
+        const jring: i32[] = this.joinRing
+        const lrid: u32[] = this.leaveRingId
+        const lrg: i32[] = this.leaveRingG
+        const wxa: f32[] = this.wx
+        const wya: f32[] = this.wy
+        const wal: u8[] = this.walive
+        const jtk: i32[] = this.joinTick
+        for (let s: i32 = ft + 1; s <= this.tick; s++) {
+          const rs: i32 = s & 3
+          const rb: i32 = rs * gs
+          const jcnt: i32 = this.joinRingN[rs]
+          for (let qi: i32 = 0; qi < jcnt; qi++) {
+            const g: i32 = uncheckedGet(jring, rb + qi)
+            if (g === self || uncheckedGet(wal, g) === 0 || uncheckedGet(jtk, g) !== s) {
+              continue
+            }
+            const ex: f32 = uncheckedGet(wxa, g) - x
+            const ey: f32 = uncheckedGet(wya, g) - y
+            if (ex * ex + ey * ey <= AOI2) {
+              const id: u32 = uncheckedGet(wida, g)
+              if (!this.seenNear(l, g, id, lightFrom, this.tick)) {
+                this.infoTo(l, g)
+              }
+            }
+          }
+          const lcnt: i32 = this.leaveRingN[rs]
+          for (let qi: i32 = 0; qi < lcnt; qi++) {
+            const deadId: u32 = uncheckedGet(lrid, rb + qi)
+            const deadG: i32 = uncheckedGet(lrg, rb + qi)
+            const ho: i32 = oldOff + deadG
+            if (uncheckedGet(hid, ho) === deadId) {
+              const odx: f32 = uncheckedGet(hx, ho) - oldX
+              const ody: f32 = uncheckedGet(hy, ho) - oldY
+              if (odx * odx + ody * ody <= AOI2) {
+                uncheckedSet(leaves, ln, deadId)
+                ln = ln + 1
+              }
+            } else if (this.seenNear(l, deadG, deadId, lightFrom, s)) {
+              uncheckedSet(leaves, ln, deadId)
+              ln = ln + 1
+            }
+          }
+        }
+      }
+      this.lastFullTick[l] = this.tick
     }
+
     // the boss: in view like a player, a new entity each period
-    let bossLeft: boolean = false
     {
       const b: Boss = this.boss
-      const seen: u32 = this.bossSeen[l]
-      if (seen !== 0 && seen !== b.id) {
-        uncheckedSet(this.leaves, 0, seen)
+      const bseen: u32 = this.bossSeen[l]
+      if (bseen !== 0 && bseen !== b.id) {
+        uncheckedSet(leaves, ln, bseen)
+        ln = ln + 1
         this.bossSeen[l] = 0
-        bossLeft = true
       }
       const ex: f32 = b.x - x
       const ey: f32 = b.y - y
       const d2: f32 = ex * ex + ey * ey
       const had: boolean = this.bossSeen[l] === b.id
-      if (d2 <= AOI2 || (had && d2 <= KEEP2)) {
+      if (d2 <= NEAR2 || (heavy && d2 <= AOI2)) {
         if (!had) {
           this.bossSeen[l] = b.id
           this.bossInfoTo(l)
         }
-        if (d2 <= NEAR2 || due === 0) {
-          uncheckedSet(emit, en, this.bossRec)
-          en = en + 1
-        }
-      } else if (had) {
-        uncheckedSet(this.leaves, 0, b.id)
+        uncheckedSet(rStart, rn, this.bossRec)
+        uncheckedSet(rLen, rn, 1)
+        rn = rn + 1
+        en = en + 1
+      } else if (heavy && had && d2 > AOI2) {
+        uncheckedSet(leaves, ln, b.id)
+        ln = ln + 1
         this.bossSeen[l] = 0
-        bossLeft = true
       }
     }
+    this.runN = rn
     this.emitN = en
-    // leaves: 64 due-phase slots per u64 word (4x denser than interleaved phases,
-    // 1 KB per player per phase, only 2 vsum words to scan!)
-    let ln: i32 = bossLeft ? 1 : 0
-    const leaves: u32[] = this.leaves
-    for (let si: i32 = 0; si < this.spp; si++) {
-      let sw: u64 = uncheckedGet(vsum, sbaseDue + si)
-      let swNew: u64 = sw
-      while (sw !== toU64(0)) {
-        const sb: i32 = Math.ctz64(sw)
-        sw = sw & (sw - toU64(1))
-        const i: i32 = si * 64 + sb
-        const wv0: u64 = uncheckedGet(vis, dueBase + i)
-        const left: u64 = wv0 & ~uncheckedGet(seen, i)
-        if (left !== toU64(0)) {
-          const wv: u64 = wv0 & ~left
-          uncheckedSet(vis, dueBase + i, wv)
-          if (wv === toU64(0)) {
-            swNew = swNew & ~(toU64(1) << toU64(sb))
-          }
-          let w: u64 = left
-          while (w !== toU64(0)) {
-            const b: i32 = Math.ctz64(w)
-            w = w & (w - toU64(1))
-            const g: i32 = (i * 64 + b) * 4 + due
-            uncheckedSet(leaves, ln, uncheckedGet(this.wid, g))
-            ln = ln + 1
-          }
-        }
-      }
-      uncheckedSet(vsum, sbaseDue + si, swNew)
-    }
     this.leavesN = ln
     // LEAVE frames, at most 300 ids each
     let i: i32 = 0
@@ -2081,7 +2309,7 @@ export class Worker {
       put32(this.chBuf, f, toU32(this.tick))
       put16(this.chBuf, f + 4, n)
       for (let q: i32 = 0; q < n; q++) {
-        put32(this.chBuf, f + 6 + 4 * q, leaves[i + q])
+        put32(this.chBuf, f + 6 + 4 * q, uncheckedGet(leaves, i + q))
       }
       i = i + n
     }
@@ -2089,7 +2317,7 @@ export class Worker {
 
   /** Pack player `l`'s tick: reliable messages, STATE, TICK_END; one GSO send. */
   send(l: i32): void {
-    if (this.ob + SEG * 512 > OUT_CAP) {
+    if (this.ob >= OUT_FLUSH_AT) {
       this.flushAll()
     }
     const out: u8[] = this.out
@@ -2124,7 +2352,12 @@ export class Worker {
       nrel = nrel + 1
     }
     put16(out, b + seg * SEG + 19, nrel)
-    // STATE records
+    // STATE records (copied directly from whole-cell contiguous runs)
+    const grec: u8[] = this.grec
+    const rStart: i32[] = this.runStart
+    const rLen: i32[] = this.runLen
+    let ri: i32 = 0
+    let rOff: i32 = 0
     let e: i32 = 0
     while (e < this.emitN) {
       let room: i32 = toI32((b + (seg + 1) * SEG - o - 9) / 13)
@@ -2143,19 +2376,21 @@ export class Worker {
       put32(out, o + 3, toU32(this.tick))
       put16(out, o + 7, n)
       o = o + 9
-      const grec: u8[] = this.grec
-      const emit: i32[] = this.emit
-      let q: i32 = 0
-      while (q < n) {
-        const start: i32 = uncheckedGet(emit, e + q)
-        let run: i32 = 1
-        while (q + run < n && uncheckedGet(emit, e + q + run) === start + run) {
-          run = run + 1
-        }
-        const bytes: i32 = run * 13
+      let rem: i32 = n
+      while (rem > 0) {
+        const start: i32 = uncheckedGet(rStart, ri) + rOff
+        const avail: i32 = uncheckedGet(rLen, ri) - rOff
+        const take: i32 = rem < avail ? rem : avail
+        const bytes: i32 = take * 13
         copyBytes(out, o, grec, start * 13, bytes)
         o = o + bytes
-        q = q + run
+        rem = rem - take
+        if (take === avail) {
+          ri = ri + 1
+          rOff = 0
+        } else {
+          rOff = rOff + take
+        }
       }
       e = e + n
     }
@@ -2293,8 +2528,12 @@ export class Worker {
     for (let i: i32 = 0; i < toI32(this.chBuf.length); i = i + 4096) {
       this.chBuf[i] = 0
     }
-    for (let i: i32 = 0; i < toI32(this.vis.length); i = i + 512) {
-      this.vis[i] = 0
+    for (let i: i32 = 0; i < toI32(this.histId.length); i = i + 1024) {
+      this.histId[i] = 0
+    }
+    for (let i: i32 = 0; i < toI32(this.histX.length); i = i + 1024) {
+      this.histX[i] = 0
+      this.histY[i] = 0
     }
     for (let i: i32 = 0; i < toI32(this.posIn.length); i = i + 4096) {
       this.posIn[i] = 0
