@@ -696,7 +696,33 @@ struct VSOut {
   @location(1) normal: vec3<f32>,
   @location(2) col: vec3<f32>,
   @location(3) emissive: vec3<f32>,
-  @location(4) bm: f32,
+  @location(4) pinfo: vec4<f32>, // x = bm, y = isLeaf, z = localY, w = kind
+  @location(5) lpos: vec3<f32>,
+}
+
+fn hash3p(p: vec3<f32>) -> f32 {
+  let q = fract(p * vec3(0.1031, 0.1030, 0.0973));
+  let r = q + dot(q, q.yxz + vec3(33.33));
+  return fract((r.x + r.y) * r.z);
+}
+
+fn vnoise3p(p: vec3<f32>) -> f32 {
+  let i = floor(p);
+  let f = fract(p);
+  let u = f * f * (3.0 - 2.0 * f);
+  let n000 = hash3p(i + vec3(0.0, 0.0, 0.0));
+  let n100 = hash3p(i + vec3(1.0, 0.0, 0.0));
+  let n010 = hash3p(i + vec3(0.0, 1.0, 0.0));
+  let n110 = hash3p(i + vec3(1.0, 1.0, 0.0));
+  let n001 = hash3p(i + vec3(0.0, 0.0, 1.0));
+  let n101 = hash3p(i + vec3(1.0, 0.0, 1.0));
+  let n011 = hash3p(i + vec3(0.0, 1.0, 1.0));
+  let n111 = hash3p(i + vec3(1.0, 1.0, 1.0));
+  let nx00 = mix(n000, n100, u.x);
+  let nx10 = mix(n010, n110, u.x);
+  let nx01 = mix(n001, n101, u.x);
+  let nx11 = mix(n011, n111, u.x);
+  return mix(mix(nx00, nx10, u.y), mix(nx01, nx11, u.y), u.z);
 }
 
 @vertex
@@ -772,7 +798,8 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VSO
   o.normal = wn;
   o.col = col;
   o.emissive = em;
-  o.bm = f32(bm);
+  o.pinfo = vec4(f32(bm), select(0.0, 1.0, isLeaf), lp.y, d1.y);
+  o.lpos = lp;
   return o;
 }
 
@@ -781,19 +808,67 @@ fn fs(in: VSOut) -> @location(0) vec4<f32> {
   if (u.v[5].x < 0.5) {
     discard;
   }
-  let n = normalize(in.normal);
-  let sunDir = normalize(vec3(0.42, 0.78, -0.46));
-  let ndl = max(dot(n, sunDir), 0.0);
-  let cel = smoothstep(0.08, 0.28, ndl) * 0.55 + smoothstep(0.48, 0.72, ndl) * 0.35 + ndl * 0.14;
-  let hemi = mix(vec3(0.18, 0.22, 0.26), vec3(0.46, 0.50, 0.48), n.y * 0.5 + 0.5);
-  var c = min(in.col * (hemi + vec3(1.04, 0.96, 0.80) * cel), vec3(0.90)) + in.emissive;
-
   let dist = length(in.worldPos - u.v[4].xyz);
   if (dist < 68.0) {
     discard;
   }
+
+  let bm = i32(in.pinfo.x + 0.5);
+  let isLeaf = in.pinfo.y > 0.5;
+  let ly = in.pinfo.z;
+  let isRock = in.pinfo.w > 0.5 || bm == 0;
+
+  var n = normalize(in.normal);
+  var alb = in.col;
+  var em = in.emissive;
+
+  if (isLeaf) {
+    // Painterly foliage clusters + sunlit crown tips + dappled underside AO
+    let c1 = vnoise3p(in.lpos * 0.085);
+    let c2 = vnoise3p(in.lpos * 0.21 + vec3(4.3, 1.7, 2.9));
+    let tuft = c1 * 0.65 + c2 * 0.35;
+    let tipLight = smoothstep(35.0, 145.0, ly);
+    let underAO = smoothstep(-0.65, 0.35, n.y) * 0.38 + 0.62;
+    alb = alb * (0.76 + tuft * 0.44) * underAO;
+    alb = mix(alb, alb * vec3(1.18, 1.24, 0.85), tipLight * tuft * 0.55);
+    n = normalize(n + vec3((c2 - 0.5) * 0.34, (c1 - 0.5) * 0.24, (c2 - 0.5) * 0.34));
+  } else if (!isRock) {
+    // Stylized vertical wood bark furrows + mossy root base
+    let ang = atan2(in.lpos.z, in.lpos.x);
+    let barkN = vnoise3p(vec3(ang * 3.5, ly * 0.14, in.lpos.x * 0.05));
+    let groove = 0.5 + 0.5 * sin(ang * 14.0 + barkN * 5.0);
+    let barkAO = smoothstep(0.0, 26.0, ly) * 0.35 + 0.65;
+    alb = alb * (0.68 + groove * 0.34 + barkN * 0.22) * barkAO;
+    if (bm == 1 && ly < 22.0) {
+      alb = mix(alb, vec3(0.08, 0.24, 0.09), (1.0 - ly / 22.0) * barkN * 0.72);
+    }
+    n = normalize(n + vec3((groove - 0.5) * 0.25, 0.0, (barkN - 0.5) * 0.25));
+  } else {
+    // Chiseled boulder / volcanic crag rock strata + moss or magma fissures
+    let r1 = vnoise3p(in.lpos * 0.065);
+    let r2 = vnoise3p(vec3(in.lpos.x * 0.12, in.lpos.y * 0.24, in.lpos.z * 0.12));
+    let strata = 0.5 + 0.5 * sin(in.lpos.y * 0.28 + r1 * 4.2);
+    let baseAO = smoothstep(0.0, 18.0, ly) * 0.30 + 0.70;
+    alb = alb * (0.72 + strata * 0.24 + r2 * 0.26) * baseAO;
+    if (bm == 1 && n.y > 0.35) {
+      alb = mix(alb, vec3(0.11, 0.28, 0.10), smoothstep(0.35, 0.75, n.y) * r1 * 0.68);
+    } else if (bm == 0) {
+      let crack = smoothstep(0.76, 0.90, r2) * smoothstep(75.0, 6.0, ly);
+      em = em + vec3(1.55, 0.38, 0.06) * crack * 0.85;
+    }
+    n = normalize(n + vec3((r2 - 0.5) * 0.28, (strata - 0.5) * 0.18, (r1 - 0.5) * 0.28));
+  }
+
+  let sunDir = normalize(vec3(0.42, 0.78, -0.46));
+  let viewDir = normalize(u.v[4].xyz - in.worldPos);
+  let ndl = max(dot(n, sunDir), 0.0);
+  let cel = smoothstep(0.08, 0.28, ndl) * 0.55 + smoothstep(0.48, 0.72, ndl) * 0.35 + ndl * 0.14;
+  let hemi = mix(vec3(0.18, 0.22, 0.26), vec3(0.48, 0.52, 0.50), n.y * 0.5 + 0.5);
+  let rim = pow(1.0 - max(dot(n, viewDir), 0.0), 2.8);
+  let leafRim = select(vec3(0.0), vec3(0.16, 0.22, 0.08) * rim * 0.55, isLeaf && bm == 1);
+  var c = min(alb * (hemi + vec3(1.06, 0.98, 0.82) * cel) + leafRim, vec3(0.92)) + em;
+
   let f = clamp(1.0 - exp(-pow(max(dist - 220.0, 0.0) * 0.00058, 2.0)), 0.0, 0.85);
-  let bm = i32(in.bm + 0.5);
   var fogCol = vec3(0.16, 0.075, 0.088);
   if (bm == 1) { fogCol = vec3(0.12, 0.24, 0.23); }
   else if (bm == 2) { fogCol = vec3(0.10, 0.058, 0.18); }
@@ -818,6 +893,7 @@ struct VSOut {
   @location(1) normal: vec3<f32>,
   @location(2) uv: vec2<f32>,
   @location(3) fx: vec3<f32>, // x = ghost, y = swingFlash, z = castA
+  @location(4) gear: vec3<f32>, // x = isWeapon, y = localY, z = cls
 }
 
 fn fetchKayPx(px: u32, py: u32) -> vec3<f32> {
@@ -945,6 +1021,7 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VSO
   o.normal = wn;
   o.uv = uv;
   o.fx = vec3(ghost, swSin, castA);
+  o.gear = vec3(select(0.0, 1.0, part == 4u), lp.y / max(sc, 0.1), d1.x);
   return o;
 }
 
@@ -959,6 +1036,7 @@ fn fs(in: VSOut) -> @location(0) vec4<f32> {
   let halfDir = normalize(sunDir + viewDir);
   let ndl = max(dot(n, sunDir), 0.0);
   let ndv = max(dot(n, viewDir), 0.0);
+  let ndh = max(dot(n, halfDir), 0.0);
 
   if (in.fx.x > 0.5) {
     let rim = pow(1.0 - ndv, 2.0);
@@ -977,12 +1055,58 @@ fn fs(in: VSOut) -> @location(0) vec4<f32> {
     mix(fetchKayPx(x0, y0 + 1u), fetchKayPx(x0 + 1u, y0 + 1u), tx),
     ty
   );
-  let base = pow(texCol, vec3(2.2));
+  var base = pow(texCol, vec3(2.2));
+
+  // PBR-lite material detection: steel plate, gilded gold trim, and woven cloth capes/robes!
+  let maxC = max(texCol.r, max(texCol.g, texCol.b));
+  let minC = min(texCol.r, min(texCol.g, texCol.b));
+  let chroma = maxC - minC;
+  let isSteel = chroma < 0.14 && maxC > 0.30;
+  let isGold = texCol.r > 0.55 && texCol.g > 0.35 && texCol.b < 0.28 && chroma > 0.22;
+  let isCloth = chroma > 0.18 && !isGold;
+
+  if (isCloth) {
+    // Subtle woven fabric texture & velvet sheen on capes, hoods & wizard robes
+    let weave = 0.92 + 0.08 * sin(in.uv.x * 420.0) * sin(in.uv.y * 420.0);
+    base = base * weave;
+  } else if (isSteel) {
+    // Brushed steel plate micro-sheen
+    let brush = 0.94 + 0.06 * sin(in.uv.y * 320.0 + in.uv.x * 80.0);
+    base = base * brush;
+  }
+
+  // Ground contact & waist crease AO so armor plates & boots pop
+  let footAO = smoothstep(0.0, 3.2, in.gear.y) * 0.24 + 0.76;
   let cel = smoothstep(0.06, 0.26, ndl) * 0.55 + smoothstep(0.46, 0.72, ndl) * 0.35 + ndl * 0.14;
-  let spec = pow(max(dot(n, halfDir), 0.0), 28.0) * 0.22;
-  let hemi = mix(vec3(0.22, 0.24, 0.30), vec3(0.48, 0.50, 0.54), n.y * 0.5 + 0.5);
-  let lit = base * (hemi + vec3(1.04, 0.96, 0.84) * cel) + vec3(1.0, 0.96, 0.88) * spec;
-  var c = min(lit, vec3(0.92)) * (1.0 + in.fx.y * 0.25 + in.fx.z * 0.22);
+  let rim = pow(1.0 - ndv, 2.6);
+  let hemi = mix(vec3(0.20, 0.22, 0.28), vec3(0.50, 0.52, 0.56), n.y * 0.5 + 0.5);
+
+  var specCol = vec3(1.0, 0.96, 0.88) * pow(ndh, 28.0) * 0.22;
+  var rimCol = vec3(0.0);
+  if (isSteel) {
+    specCol = vec3(1.15, 1.22, 1.35) * pow(ndh, 42.0) * 0.68;
+    rimCol = vec3(0.45, 0.58, 0.78) * rim * 0.42;
+  } else if (isGold) {
+    specCol = vec3(1.45, 1.15, 0.45) * pow(ndh, 36.0) * 0.72;
+    rimCol = vec3(0.85, 0.62, 0.20) * rim * 0.35;
+  } else if (isCloth) {
+    specCol = vec3(0.0);
+    rimCol = base * rim * 0.45;
+  }
+
+  // Subtle class weapon enchantment glow on right hand / weapon (part == 4), flaring on swings & casts!
+  var weapGlow = vec3(0.0);
+  if (in.gear.x > 0.5) {
+    let cls = i32(in.gear.z + 0.5);
+    var ench = vec3(0.35, 0.72, 1.35); // TCP Knight: frost-steel sheen
+    if (cls == 1) { ench = vec3(0.85, 0.35, 1.55); }      // Socket Mage: arcane violet
+    else if (cls == 2) { ench = vec3(0.28, 1.25, 0.62); } // Packet Ranger: emerald
+    else if (cls == 3) { ench = vec3(1.45, 1.05, 0.30); } // Proxy Cleric: holy gold
+    weapGlow = ench * rim * (0.35 + in.fx.y * 0.95 + in.fx.z * 0.85);
+  }
+
+  let lit = base * footAO * (hemi + vec3(1.06, 0.98, 0.86) * cel) + specCol + rimCol;
+  var c = min(lit, vec3(0.96)) * (1.0 + in.fx.y * 0.22 + in.fx.z * 0.20) + weapGlow;
 
   let dist = length(in.worldPos - u.v[4].xyz);
   let f = clamp(1.0 - exp(-pow(max(dist - 200.0, 0.0) * 0.00062, 2.0)), 0.0, 0.72);
@@ -1151,12 +1275,17 @@ fn fs(in: VSOut) -> @location(0) vec4<f32> {
   let n = normalize(in.normal);
   let sunDir = normalize(vec3(0.42, 0.78, -0.46));
   let viewDir = normalize(u.v[4].xyz - in.worldPos);
+  let halfDir = normalize(sunDir + viewDir);
   let ndl = max(dot(n, sunDir), 0.0);
+  let ndh = max(dot(n, halfDir), 0.0);
   let cel = smoothstep(0.08, 0.28, ndl) * 0.56 + smoothstep(0.50, 0.75, ndl) * 0.34 + ndl * 0.14;
-  let hemi = mix(vec3(0.22, 0.18, 0.28), vec3(0.56, 0.52, 0.50), n.y * 0.5 + 0.5);
+  let hemi = mix(vec3(0.20, 0.16, 0.26), vec3(0.56, 0.52, 0.50), n.y * 0.5 + 0.5);
   let rim = pow(1.0 - max(dot(n, viewDir), 0.0), 2.8);
 
-  var c = alb * (hemi + vec3(1.10, 0.98, 0.84) * cel);
+  // Add weathered bone/cloth weave & metallic specular on dark iron armor/blades
+  let weave = 0.93 + 0.07 * sin(in.uv.x * 360.0) * sin(in.uv.y * 360.0);
+  let spec = pow(ndh, 34.0) * 0.38;
+  var c = alb * weave * (hemi + vec3(1.10, 0.98, 0.84) * cel) + vec3(1.05, 0.98, 0.92) * spec;
   let rageBoost = 1.0 + in.bfx.z * 0.85 + phase * 0.22;
   let pulse = 0.82 + 0.18 * sin(t * (3.5 + in.bfx.z * 3.0));
   c = c + glowCol * rim * 0.45 * rageBoost * pulse * (1.0 - collapse * 0.85);
