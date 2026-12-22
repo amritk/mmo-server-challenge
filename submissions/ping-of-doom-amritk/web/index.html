@@ -1,0 +1,303 @@
+<!DOCTYPE html>
+<!-- Ping of Doom: the Nish client (client/main.ts, a nish/gfx game built by
+     build.sh into wasm/, run by nish/page/gfx on WebGPU). It draws the world,
+     the HUD and the touch controls itself, and plays its sounds; nish/page/gfx
+     pumps its WebSocket (nish/host/socket). This page adds the join card. The
+     plain-JS client is classic.html. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Ping of Doom</title>
+<link rel="icon" href="data:,">
+<style>
+  :root { --ink: #e8e4f4; --dim: #9a93b5; --gold: #ffcf5a; --blood: #ff4d5e; --bg: #0c0a14; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #000; color: var(--ink); font: 15px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; touch-action: none; user-select: none; -webkit-user-select: none; }
+  canvas#game { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; outline: none; }
+  #join { position: fixed; inset: 0; display: grid; place-items: center; overflow-y: auto; touch-action: pan-y; background: radial-gradient(circle at 50% 40%, rgba(42, 22, 56, .92), rgba(12, 10, 20, .97) 70%); }
+  #join .card { text-align: center; padding: 28px; max-width: 460px; }
+  #join h1 { font-size: clamp(40px, 9vw, 72px); margin: 0; font-weight: 900; letter-spacing: .02em; text-shadow: 0 5px 0 #000, 0 0 40px rgba(255, 60, 90, .45); }
+  #join h1 span { color: var(--blood); }
+  #join p { color: var(--dim); }
+  #join input { font: inherit; font-size: 18px; padding: 10px 14px; border-radius: 6px; border: 2px solid #5b4a6e; background: #17121f; color: var(--ink); width: 220px; text-align: center; }
+  #join button { font: inherit; font-size: 18px; font-weight: 800; padding: 10px 22px; border-radius: 6px; border: 2px solid #000; background: var(--blood); color: #fff; cursor: pointer; margin-left: 6px; }
+  #join button:disabled { opacity: .5; cursor: wait; }
+  #join .classes { display: flex; justify-content: center; gap: 8px; margin: 14px 0 16px; flex-wrap: wrap; }
+  #join .cls { font-size: 13px; font-weight: 700; padding: 7px 12px; border: 2px solid #5b4a6e; background: #17121f; color: var(--dim); margin: 0; }
+  #join .cls.on { border-color: var(--gold); color: var(--ink); background: #2a1f38; }
+  #join .keys { margin-top: 18px; font-size: 13px; color: var(--dim); line-height: 1.9; }
+  #join .err { color: var(--blood); min-height: 1.4em; }
+  /* landscape phones: keep the Play button on screen */
+  @media (max-height: 520px) {
+    #join .card { padding: 10px; }
+    #join h1 { font-size: 34px; }
+    #join p, #join .keys { display: none; }
+    #join .classes { margin: 8px 0 10px; }
+  }
+  .k { display: inline-block; min-width: 22px; padding: 0 6px; border: 1px solid #5b4a6e; border-radius: 4px; background: #17121f; color: var(--ink); }
+  #gone { position: fixed; inset: 0; display: none; place-items: center; background: rgba(0, 0, 0, .7); text-align: center; }
+  #gone button { font: inherit; font-weight: 800; padding: 8px 18px; border-radius: 6px; border: 2px solid #000; background: var(--blood); color: #fff; cursor: pointer; }
+  #chat-form { position: fixed; left: 14px; bottom: 84px; display: none; z-index: 5; }
+  #chat-in { font: inherit; font-size: 14px; padding: 6px 10px; border-radius: 6px; border: 2px solid #5b4a6e; background: rgba(23, 18, 31, .92); color: var(--ink); width: min(320px, 70vw); outline: none; }
+  #chat-in:focus { border-color: var(--gold); }
+</style>
+</head>
+<body>
+<canvas id="game" tabindex="0"></canvas>
+<div id="join">
+  <form class="card" id="join-form">
+    <h1>Ping of <span>Doom</span></h1>
+    <p>Every minute the ground shakes and a boss lands somewhere on the map. Run there with everyone else and bring him down before he escapes.</p>
+    <div class="classes" id="classes">
+      <button type="button" class="cls on" data-c="0">TCP Knight<br><small>SYN Slash · 404 Cleave</small></button>
+      <button type="button" class="cls" data-c="1">Socket Mage<br><small>UDP Bolt · 504 Timeout</small></button>
+      <button type="button" class="cls" data-c="2">Packet Ranger<br><small>Ping Shot · Multicast</small></button>
+      <button type="button" class="cls" data-c="3">Proxy Cleric<br><small>200 OK Smite · Load Balance</small></button>
+    </div>
+    <input id="name" maxlength="16" placeholder="your name" autocomplete="off"><button id="play" disabled>Play</button>
+    <div class="err" id="err"></div>
+    <div class="keys"><span class="k">W</span><span class="k">A</span><span class="k">S</span><span class="k">D</span> move · <span class="k">Shift</span> sprint · <span class="k">Drag</span> turn · <span class="k">Scroll</span> zoom · <span class="k">1</span><span class="k">2</span><span class="k">3</span><span class="k">4</span> skills · <span class="k">Space</span> jump · <span class="k">F</span> rush · <span class="k">Enter</span> chat<br>leap over cyan stadium waves or hide behind glowing monoliths · boss kills grant stacking 5-min Slayer buffs</div>
+  </form>
+</div>
+<form id="chat-form"><input id="chat-in" maxlength="120" placeholder="say something nearby..." autocomplete="off"></form>
+<div id="gone"><div><h2>Disconnected</h2><p>The server closed the connection.</p><button onclick="location.reload()">Reload</button></div></div>
+<script type="module">
+  import { startGfx } from "./nish/page-gfx.mjs";
+  import * as wasmLoader from "./wasm/game.mjs";
+
+  const $ = (id) => document.getElementById(id);
+  const canvas = $("game");
+  canvas.addEventListener("contextmenu", (e) => e.preventDefault());
+  let mod = null;
+
+  // CLIENT_UI words (client/main.ts): 0 wantJoin, 1 nameLen, 2 class, 3 joined,
+  // 4 touch seen, 5 seed, 6 CSS height, 7 connection lost.
+  const ui = () => mod.views().storage.CLIENT_UI;
+
+  // The module's loader, wrapped to hand it a seed (Math.random is the page's)
+  // and the canvas's CSS height before start runs.
+  const loader = {
+    async load(source, imports) {
+      mod = await wasmLoader.load(source, imports);
+      ui()[5] = 1 + Math.floor(Math.random() * 0x7ffffff0);
+      const cssHeight = () => { ui()[6] = Math.round(canvas.getBoundingClientRect().height || innerHeight); };
+      cssHeight();
+      addEventListener("resize", cssHeight);
+      return mod;
+    },
+  };
+  const watchClose = setInterval(() => {
+    if (mod !== null && ui()[7] === 1) { $("gone").style.display = "grid"; clearInterval(watchClose); }
+  }, 500);
+
+  try {
+    globalThis.game = await startGfx(canvas, "./wasm/game.wasm?v=3d12", {
+      loader,
+      onError: (e) => { console.error(e); $("gone").style.display = "grid"; },
+    });
+    // Upload Nano Banana world-atlas.png (1024x768) & sprites-atlas.png (512x256 -> Texture 0 rows 128..383)
+    (async () => {
+      const uploadPng = async (url, w, h, texId, rowOffset, metaIdx) => {
+        try {
+          const res = await fetch(url);
+          if (!res.ok) return;
+          const bmp = await createImageBitmap(await res.blob());
+          const oc = document.createElement("canvas");
+          oc.width = w; oc.height = h;
+          const ctx = oc.getContext("2d");
+          ctx.drawImage(bmp, 0, 0, w, h);
+          const img = ctx.getImageData(0, 0, w, h);
+          const st = mod.views().storage;
+          if (texId >= 0 && st.GFX_TEXTURES && st.GFX_TEXELS) {
+            const at = 1 + 4 * texId;
+            const first = st.GFX_TEXTURES[at] + rowOffset * w;
+            st.GFX_TEXELS.set(new Int32Array(img.data.buffer), first);
+            st.GFX_TEXTURES[at + 3] = st.GFX_TEXTURES[at + 3] + 1;
+            st.WORLD_META[metaIdx] = 1;
+          }
+        } catch (err) {
+          console.warn(url + " load skipped:", err);
+        }
+      };
+      const uploadHero3d = async () => {
+        try {
+          const [resBin, resTex, resProp] = await Promise.all([
+            fetch("./heroes3d.bin?v=2"),
+            fetch("./kaykit-atlas.png?v=1"),
+            fetch("./props3d.bin?v=2"),
+          ]);
+          const st = mod.views().storage;
+          if (resBin.ok && st.HERO3D_META && st.HERO3D_DATA) {
+            const u32 = new Uint32Array(await resBin.arrayBuffer());
+            if (u32.length > 8) {
+              for (let i = 0; i < 8; i++) st.HERO3D_META[i] = u32[i];
+              const nWords = Math.min(u32.length - 8, st.HERO3D_DATA.length);
+              st.HERO3D_DATA.set(u32.subarray(8, 8 + nWords));
+              st.HERO3D_META[8] = nWords;
+              st.HERO3D_META[9] = 1;
+            }
+          }
+          if (resTex.ok && st.HERO3D_TEX) {
+            const bmp = await createImageBitmap(await resTex.blob());
+            const oc = document.createElement("canvas");
+            oc.width = 512; oc.height = 512;
+            const ctx = oc.getContext("2d");
+            ctx.drawImage(bmp, 0, 0, 512, 512);
+            const img = ctx.getImageData(0, 0, 512, 512);
+            st.HERO3D_TEX.set(new Int32Array(img.data.buffer));
+            st.HERO3D_META[10] = 1;
+          }
+          if (resProp.ok && st.PROP3D_META && st.PROP3D_DATA) {
+            const pu32 = new Uint32Array(await resProp.arrayBuffer());
+            if (pu32.length > 8) {
+              for (let i = 0; i < 8; i++) st.PROP3D_META[i] = pu32[i];
+              const nw = Math.min(pu32.length - 8, st.PROP3D_DATA.length);
+              st.PROP3D_DATA.set(pu32.subarray(8, 8 + nw));
+              st.PROP3D_META[8] = nw;
+              st.PROP3D_META[9] = 1;
+            }
+          }
+          st.WORLD_META[4] = 1;
+        } catch (err) {
+          console.warn("heroes3d load skipped:", err);
+        }
+      };
+      const st = mod.views().storage;
+      await Promise.all([
+        uploadPng("./world-atlas.png", 1024, 768, st.WORLD_META[0], 0, 1),
+        uploadPng("./sprites-atlas.png", 512, 256, st.ATLAS[0], 128, 2),
+        uploadHero3d(),
+      ]);
+    })();
+    $("play").disabled = false;
+  } catch (e) {
+    console.error(e);
+    $("err").textContent = e?.code === "no-adapter"
+      ? "This browser has no WebGPU. Try the classic client."
+      : "This browser could not start the game.";
+    const a = document.createElement("a");
+    a.href = "classic.html"; a.textContent = "Open the classic client";
+    a.style.color = "var(--gold)";
+    $("err").after(a);
+  }
+
+  // ---- join card ----
+  let cls = 0;
+  for (const b of document.querySelectorAll(".cls")) {
+    b.onclick = () => {
+      cls = Number(b.dataset.c);
+      for (const o of document.querySelectorAll(".cls")) o.classList.toggle("on", o === b);
+    };
+  }
+  $("name").value = localStorage.getItem("pod-name") ?? "";
+  $("join-form").onsubmit = (e) => {
+    e.preventDefault();
+    if (!mod) return;
+    const name = ($("name").value.trim() || "hero").replace(/[^\x20-\x7e]/g, "").slice(0, 16) || "hero";
+    localStorage.setItem("pod-name", name);
+    const st = mod.views().storage;
+    const bytes = new Uint8Array(st.PLAYER_NAME.buffer, st.PLAYER_NAME.byteOffset, st.PLAYER_NAME.byteLength);
+    bytes.fill(0);
+    for (let i = 0; i < name.length; i++) bytes[i] = name.charCodeAt(i);
+    const u = ui();
+    u[1] = name.length;
+    u[2] = cls;
+    u[0] = 1;
+    $("join").style.display = "none";
+    canvas.focus({ preventScroll: true });
+  };
+
+  // ---- local chat (Enter to open/send, Escape to close) ----
+  const chatForm = $("chat-form");
+  const chatIn = $("chat-in");
+  const closeChat = () => {
+    chatForm.style.display = "none";
+    chatIn.value = "";
+    if (mod) ui()[9] = 0;
+    canvas.focus({ preventScroll: true });
+  };
+  addEventListener("keydown", (e) => {
+    if (mod && e.key === "Shift") ui()[10] = 1;
+    if (!mod || ui()[3] !== 1) return;
+    if (e.key === "Enter" && chatForm.style.display !== "block") {
+      e.preventDefault();
+      chatForm.style.display = "block";
+      ui()[9] = 1;
+      chatIn.focus();
+    } else if (e.key === "Escape" && chatForm.style.display === "block") {
+      e.preventDefault();
+      closeChat();
+    }
+  });
+  addEventListener("keyup", (e) => {
+    if (mod && e.key === "Shift") ui()[10] = 0;
+  });
+  addEventListener("blur", () => {
+    if (mod) {
+      const u = ui();
+      u[10] = 0; u[13] = 0; u[14] = 0;
+    }
+    if (document.pointerLockElement === canvas) document.exitPointerLock?.();
+  });
+
+  // ---- WoW-style Pointer Lock while turning camera (hides cursor cleanly!) ----
+  let lmbDragPx = 0;
+  canvas.addEventListener("mousedown", (e) => {
+    if (!mod) return;
+    const u = ui();
+    if (u[3] !== 1 || u[9] !== 0) return;
+    if (e.button === 2) {
+      u[13] = 1;
+      if (document.pointerLockElement !== canvas) canvas.requestPointerLock?.();
+    } else if (e.button === 0) {
+      u[14] = 1;
+      lmbDragPx = 0;
+    }
+  });
+  addEventListener("mousemove", (e) => {
+    if (!mod) return;
+    const u = ui();
+    if (u[3] !== 1 || u[9] !== 0) return;
+    if (u[13] === 1 || u[14] === 1) {
+      if (u[14] === 1 && u[13] === 0) {
+        lmbDragPx += Math.abs(e.movementX) + Math.abs(e.movementY);
+        if (lmbDragPx > 5 && document.pointerLockElement !== canvas) {
+          canvas.requestPointerLock?.();
+        }
+      }
+      u[11] = (u[11] | 0) + Math.round(e.movementX);
+      u[12] = (u[12] | 0) + Math.round(e.movementY);
+    }
+  });
+  addEventListener("mouseup", (e) => {
+    if (!mod) return;
+    const u = ui();
+    if (e.button === 2) u[13] = 0;
+    if (e.button === 0) u[14] = 0;
+    if (u[13] === 0 && u[14] === 0 && document.pointerLockElement === canvas) {
+      document.exitPointerLock?.();
+    }
+  });
+  document.addEventListener("pointerlockchange", () => {
+    if (document.pointerLockElement !== canvas && mod) {
+      const u = ui();
+      u[13] = 0; u[14] = 0;
+    }
+  });
+  chatForm.onsubmit = (e) => {
+    e.preventDefault();
+    if (!mod) return closeChat();
+    const txt = chatIn.value.trim().replace(/[^\x20-\x7e]/g, "").slice(0, 120);
+    if (txt.length > 0) {
+      const st = mod.views().storage;
+      const bytes = new Uint8Array(st.CHAT_TX.buffer, st.CHAT_TX.byteOffset, st.CHAT_TX.byteLength);
+      bytes.fill(0);
+      for (let i = 0; i < txt.length; i++) bytes[i] = txt.charCodeAt(i);
+      ui()[8] = txt.length;
+    }
+    closeChat();
+  };
+</script>
+</body>
+</html>

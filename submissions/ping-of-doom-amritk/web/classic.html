@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Ping of Doom</title>
+<link rel="icon" href="data:,">
+<style>
+  :root { --ink: #e8e4f4; --dim: #9a93b5; --gold: #ffcf5a; --blood: #ff4d5e; --bg: #0c0a14; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); color: var(--ink); font: 15px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; touch-action: none; user-select: none; -webkit-user-select: none; }
+  canvas#scene { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+  .hud { position: fixed; pointer-events: none; }
+  #bossbar { top: 14px; left: 50%; transform: translateX(-50%); width: min(560px, 92vw); text-align: center; display: none; }
+  #bossbar .name { font-weight: 800; font-size: 20px; letter-spacing: .04em; text-shadow: 0 2px 0 #000; }
+  #bossbar .title { color: var(--dim); font-size: 13px; margin-top: -2px; }
+  #bossbar .bar { margin-top: 6px; height: 16px; border-radius: 3px; background: #2a1f33; border: 2px solid #000; box-shadow: 0 0 0 1px #5b4a6e; overflow: hidden; position: relative; }
+  #bossbar .fill { position: absolute; inset: 0 auto 0 0; background: linear-gradient(#ff6b6b, #c0283a); transition: width .25s; }
+  #bossbar .bar.rage .fill { background: linear-gradient(#ffb347, #ff3d00); animation: pulse .4s infinite alternate; }
+  #bossbar .meta { display: flex; justify-content: space-between; font-size: 12px; color: var(--dim); margin-top: 3px; }
+  @keyframes pulse { from { filter: brightness(1); } to { filter: brightness(1.5); } }
+  #banner { top: 17%; left: 0; right: 0; text-align: center; opacity: 0; transition: opacity .35s; }
+  #banner.on { opacity: 1; }
+  #banner .big { font-size: clamp(32px, 7vw, 68px); font-weight: 900; letter-spacing: .03em; text-shadow: 0 4px 0 #000, 0 0 30px rgba(255, 80, 80, .5); }
+  #banner .sub { font-size: clamp(14px, 2.4vw, 20px); color: var(--dim); }
+  #banner .line { font-size: clamp(16px, 3vw, 26px); font-style: italic; color: var(--gold); margin-top: 8px; text-shadow: 0 2px 0 #000; }
+  #stats { left: 14px; bottom: 14px; font-size: 14px; text-shadow: 0 1px 0 #000; }
+  #stats b { color: var(--gold); }
+  #feed { left: 14px; top: 14px; font-size: 13px; color: var(--dim); max-width: 34vw; text-shadow: 0 1px 0 #000; }
+  #feed div { margin-bottom: 2px; }
+  #mini { right: 14px; bottom: 14px; width: 150px; height: 150px; border: 2px solid #000; box-shadow: 0 0 0 1px #5b4a6e; background: rgba(12, 10, 20, .8); border-radius: 4px; }
+  #attack { position: fixed; right: 26px; bottom: 186px; width: 84px; height: 84px; border-radius: 50%; border: 3px solid #000; background: radial-gradient(#ff6b6b, #8e1d2c); color: #fff; font-weight: 900; font-size: 15px; display: none; }
+  #join { position: fixed; inset: 0; display: grid; place-items: center; background: radial-gradient(circle at 50% 40%, #2a1638, #0c0a14 70%); }
+  #join .card { text-align: center; padding: 28px; max-width: 460px; }
+  #join h1 { font-size: clamp(40px, 9vw, 72px); margin: 0; font-weight: 900; letter-spacing: .02em; text-shadow: 0 5px 0 #000, 0 0 40px rgba(255, 60, 90, .45); }
+  #join h1 span { color: var(--blood); }
+  #join p { color: var(--dim); }
+  #join input { font: inherit; font-size: 18px; padding: 10px 14px; border-radius: 6px; border: 2px solid #5b4a6e; background: #17121f; color: var(--ink); width: 220px; text-align: center; }
+  #join button { font: inherit; font-size: 18px; font-weight: 800; padding: 10px 22px; border-radius: 6px; border: 2px solid #000; background: var(--blood); color: #fff; cursor: pointer; margin-left: 6px; }
+  #join .classes { display: flex; justify-content: center; gap: 8px; margin: 14px 0 16px; flex-wrap: wrap; }
+  #join .cls { font: inherit; font-size: 13px; font-weight: 700; padding: 7px 12px; border-radius: 6px; border: 2px solid #5b4a6e; background: #17121f; color: var(--dim); cursor: pointer; margin: 0; }
+  #join .cls.on { border-color: var(--gold); color: var(--ink); background: #2a1f38; }
+  #join .keys { margin-top: 18px; font-size: 13px; color: var(--dim); line-height: 1.9; }
+  .k { display: inline-block; min-width: 22px; padding: 0 6px; border: 1px solid #5b4a6e; border-radius: 4px; background: #17121f; color: var(--ink); }
+  #hpbar { left: 14px; bottom: 62px; width: 220px; }
+  #hpbar .lbl { font-size: 12px; color: var(--dim); text-shadow: 0 1px 0 #000; display: flex; justify-content: space-between; }
+  #hpbar .bar { height: 12px; border: 2px solid #000; box-shadow: 0 0 0 1px #5b4a6e; background: #2a1f33; border-radius: 3px; overflow: hidden; }
+  #hpbar .fill { height: 100%; background: linear-gradient(#7dffa1, #1fa35a); transition: width .2s; }
+  #hpbar.low .fill { background: linear-gradient(#ffb347, #e0452b); }
+  #hurt { position: fixed; inset: 0; pointer-events: none; box-shadow: inset 0 0 120px 30px rgba(255, 30, 50, .75); opacity: 0; transition: opacity .5s; }
+  #ghostveil { position: fixed; inset: 0; pointer-events: none; background: radial-gradient(circle, transparent 35%, rgba(120, 160, 255, .28)); backdrop-filter: grayscale(.7); display: none; }
+  #mvp { top: 44%; left: 50%; transform: translateX(-50%) scale(.9); min-width: 280px; padding: 14px 20px; background: rgba(12, 10, 20, .9); border: 2px solid #000; box-shadow: 0 0 0 1px var(--gold), 0 10px 40px rgba(0,0,0,.6); border-radius: 8px; opacity: 0; transition: opacity .35s, transform .35s; text-align: center; }
+  #mvp.on { opacity: 1; transform: translateX(-50%) scale(1); }
+  #mvp h3 { margin: 0 0 8px; font-size: 13px; letter-spacing: .2em; color: var(--gold); }
+  #mvp .row { display: flex; gap: 14px; justify-content: space-between; font-size: 16px; padding: 3px 0; }
+  #mvp .row.me { color: var(--gold); font-weight: 800; }
+  #mvp .row b { font-variant-numeric: tabular-nums; }
+  #mvp .you { margin-top: 8px; font-size: 13px; color: var(--dim); }
+  #gone { position: fixed; inset: 0; display: none; place-items: center; background: rgba(0, 0, 0, .7); text-align: center; }
+</style>
+</head>
+<body>
+<canvas id="scene"></canvas>
+<div id="bossbar" class="hud">
+  <div class="name"></div>
+  <div class="title"></div>
+  <div class="bar"><div class="fill"></div></div>
+  <div class="meta"><span class="hp"></span><span class="time"></span></div>
+</div>
+<div id="banner" class="hud"><div class="big"></div><div class="sub"></div><div class="line"></div></div>
+<div id="feed" class="hud"></div>
+<div id="stats" class="hud"></div>
+<canvas id="mini" class="hud" width="150" height="150"></canvas>
+<div id="hpbar" class="hud"><div class="lbl"><span>HP</span><span class="v">100</span></div><div class="bar"><div class="fill" style="width:100%"></div></div></div>
+<div id="hurt"></div>
+<div id="ghostveil"></div>
+<div id="mvp" class="hud"><h3>TOP DAMAGE</h3><div class="rows"></div><div class="you"></div></div>
+<button id="attack">ATTACK</button>
+<div id="join">
+  <form class="card" id="join-form">
+    <h1>Ping of <span>Doom</span></h1>
+    <p>Every minute the ground shakes and a boss lands somewhere on the map. Run there with everyone else and bring him down before he escapes.</p>
+    <div class="classes" id="classes">
+      <button type="button" class="cls on" data-c="0">Warrior</button>
+      <button type="button" class="cls" data-c="1">Mage</button>
+      <button type="button" class="cls" data-c="2">Ranger</button>
+      <button type="button" class="cls" data-c="3">Cleric</button>
+    </div>
+    <input id="name" maxlength="16" placeholder="your name" autocomplete="off"><button>Play</button>
+    <div class="keys"><span class="k">W</span><span class="k">A</span><span class="k">S</span><span class="k">D</span> walk · <span class="k">F</span> run to the boss · <span class="k">Space</span> or click to attack<br>step out of the red rings before they hit</div>
+  </form>
+</div>
+<div id="gone"><div><h2>Disconnected</h2><p>The server closed the connection.</p><button onclick="location.reload()">Reload</button></div></div>
+<script type="module" src="game.js"></script>
+</body>
+</html>
