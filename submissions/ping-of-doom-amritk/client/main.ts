@@ -1951,6 +1951,19 @@ class GameState {
     if (this.bossId === toU32(0)) {
       return
     }
+    const dead: boolean = !this.bossAlive
+    if (dead && this.bossOver === 1) {
+      return
+    }
+    // Never draw 2D boss ground shadows or overlays through hills/ridges!
+    const bGroundY: f64 = terrainHeight(this.bossX, this.bossY, this.bossX, this.bossY, true)
+    if (this.w3d.isOccludedByTerrain(this.bossX, bGroundY + 42.0, this.bossY, this.bossX, this.bossY, true)) {
+      return
+    }
+    // Once the depth-tested 3D KayKit Skeleton Raid Boss mesh is ready, skip the legacy 2D billboard sprite!
+    if (this.w3d.bossMeshReady) {
+      return
+    }
     const depth: f64 = this.projDepth(this.bossX, this.bossY)
     if (depth < 90.0 || depth > 2400.0) {
       return
@@ -1962,10 +1975,6 @@ class GameState {
     }
     const ps: f64 = this.projScale(depth)
     const s: f64 = ps * 3.85
-    const dead: boolean = !this.bossAlive
-    if (dead && this.bossOver === 1) {
-      return
-    }
     const phase: i32 = this.bossFlags & 3
     const rage: boolean = (this.bossFlags & 4) !== 0 && !dead
 
@@ -2925,6 +2934,34 @@ class GameState {
         (fl & 4) !== 0,
         false
       )
+    }
+
+    // Populate depth-tested 3D KayKit Skeleton Raid Boss (Pass 1, hardware depth-tested against hills/trees/monoliths!)
+    const showBoss3d: boolean = this.bossId !== toU32(0) && (this.bossAlive || this.bossOver !== 1)
+    if (showBoss3d) {
+      const bGround: f64 = terrainHeight(this.bossX, this.bossY, ax, ay, hasA)
+      const bDropY: f64 = this.bossDrop > 0.0 ? this.bossDrop * this.bossDrop * 260.0 : 0.0
+      const bYaw: f64 = Math.atan2(this.myVY - this.bossY, this.myVX - this.bossX)
+      const bPhase: i32 = this.bossFlags & 3
+      const bRage: f64 = (this.bossFlags & 4) !== 0 && this.bossAlive ? 1.0 : 0.0
+      const bSlamCyc: f64 = (this.nowTime % 2600.0) / 2600.0
+      const bSlam: f64 = this.bossAlive && bSlamCyc < 0.34 ? bSlamCyc / 0.34 : 0.0
+      const bCollapse: f64 = this.bossAlive ? 0.0 : fmin(1.0, this.bossDeathT)
+      this.w3d.setBoss(
+        true,
+        this.bossX,
+        bGround + bDropY,
+        this.bossY,
+        bYaw,
+        this.bossKind & 3,
+        toF64(bPhase),
+        bRage,
+        bSlam,
+        this.bossHitFlash,
+        bCollapse
+      )
+    } else {
+      this.w3d.setBoss(false, 0.0, 0.0, 0.0, 0.0, 0, 0.0, 0.0, 0.0, 0.0, 0.0)
     }
 
     this.w3d.renderScene(

@@ -122,10 +122,12 @@
       };
       const uploadHero3d = async () => {
         try {
-          const [resBin, resTex, resProp] = await Promise.all([
+          const [resBin, resTex, resProp, resBossBin, resBossTex] = await Promise.all([
             fetch("./heroes3d.bin?v=2"),
             fetch("./kaykit-atlas.png?v=1"),
             fetch("./props3d.bin?v=2"),
+            fetch("./bosses3d.bin?v=1"),
+            fetch("./kaykit-boss-tex.png?v=1"),
           ]);
           const st = mod.views().storage;
           if (resBin.ok && st.HERO3D_META && st.HERO3D_DATA) {
@@ -157,6 +159,26 @@
               st.PROP3D_META[8] = nw;
               st.PROP3D_META[9] = 1;
             }
+          }
+          if (resBossBin.ok && st.BOSS3D_META && st.BOSS3D_DATA) {
+            const bu32 = new Uint32Array(await resBossBin.arrayBuffer());
+            if (bu32.length > 8) {
+              for (let i = 0; i < 8; i++) st.BOSS3D_META[i] = bu32[i];
+              const bw = Math.min(bu32.length - 8, st.BOSS3D_DATA.length);
+              st.BOSS3D_DATA.set(bu32.subarray(8, 8 + bw));
+              st.BOSS3D_META[8] = bw;
+              st.BOSS3D_META[9] = 1;
+            }
+          }
+          if (resBossTex.ok && st.BOSS3D_TEX) {
+            const bmp = await createImageBitmap(await resBossTex.blob());
+            const oc = document.createElement("canvas");
+            oc.width = 256; oc.height = 256;
+            const ctx = oc.getContext("2d");
+            ctx.drawImage(bmp, 0, 0, 256, 256);
+            const img = ctx.getImageData(0, 0, 256, 256);
+            st.BOSS3D_TEX.set(new Int32Array(img.data.buffer));
+            st.BOSS3D_META[10] = 1;
           }
           st.WORLD_META[4] = 1;
         } catch (err) {

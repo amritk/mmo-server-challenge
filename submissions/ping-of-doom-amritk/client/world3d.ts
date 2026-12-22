@@ -31,7 +31,7 @@ import {
   gfxUniform,
 } from "nish/gfx/pass"
 import { GFX_TEXELS, GFX_TEXTURES } from "nish/gfx/texture"
-import { HERO3D_DATA, HERO3D_META, HERO3D_TEX, PROP3D_DATA, PROP3D_META, WORLD_META, WORLD_W } from "./draw"
+import { BOSS3D_DATA, BOSS3D_META, BOSS3D_TEX, HERO3D_DATA, HERO3D_META, HERO3D_TEX, PROP3D_DATA, PROP3D_META, WORLD_META, WORLD_W } from "./draw"
 
 // Exact 3D height function shared between CPU (sprite placement) and WGSL (terrain + cover monoliths).
 export const terrainHeight = (wx: f64, wz: f64, bossX: f64, bossZ: f64, hasBoss: boolean): f64 => {
@@ -991,6 +991,195 @@ fn fs(in: VSOut) -> @location(0) vec4<f32> {
 }
 `
 
+// ------------------------------------------------------------ Real 3D KayKit Skeleton Raid Bosses (Depth-Tested, HDR)
+// Renders towering 100u-tall CC0 KayKit Skeleton bosses (Warrior+Blade+Shield, Mage+Staff, Rogue+Blade, Minion+Axe+Shield)
+// directly inside Pass 1 with real hardware depth-testing against hills, trees, boulders & Aegis cover monoliths!
+const BOSS3D_WGSL: string = `
+struct U { v: array<vec4<f32>, 8> }
+@group(0) @binding(4) var<uniform> u: U;
+// [0..79999] = packed 3D boss vertices (1 vec4/vert); [80000..96383] = 256x256 RGBA8 boss texture!
+@group(0) @binding(6) var<storage, read> bdata: array<vec4<f32>>;
+
+struct VSOut {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) worldPos: vec3<f32>,
+  @location(1) normal: vec3<f32>,
+  @location(2) uv: vec2<f32>,
+  @location(3) bfx: vec3<f32>, // x = isEye, y = hitFlash, z = enraged
+}
+
+fn fetchBossPx(px: u32, py: u32) -> vec3<f32> {
+  let x = min(px, 255u);
+  let y = min(py, 255u);
+  let idx = y * 256u + x;
+  let v = bdata[80000u + (idx >> 2u)];
+  let lane = idx & 3u;
+  let fv = select(select(v.x, v.y, lane == 1u), select(v.z, v.w, lane == 3u), lane >= 2u);
+  let p = bitcast<u32>(fv);
+  return vec3<f32>(
+    f32(p & 255u) / 255.0,
+    f32((p >> 8u) & 255u) / 255.0,
+    f32((p >> 16u) & 255u) / 255.0
+  );
+}
+
+fn bRotX(v: vec3<f32>, a: f32) -> vec3<f32> {
+  let c = cos(a);
+  let s = sin(a);
+  return vec3(v.x, v.y * c - v.z * s, v.y * s + v.z * c);
+}
+
+fn bRotZ(v: vec3<f32>, a: f32) -> vec3<f32> {
+  let c = cos(a);
+  let s = sin(a);
+  return vec3(v.x * c - v.y * s, v.x * s + v.y * c, v.z);
+}
+
+@vertex
+fn vs(@builtin(vertex_index) vid: u32) -> VSOut {
+  let t = u.v[4].w;
+  let vBase = u32(u.v[6].x + 0.5);
+  let enraged = u.v[6].z;
+  let slam = u.v[6].w;
+  let hitFlash = u.v[7].x;
+  let collapse = u.v[7].y;
+
+  let mv = bdata[vBase + vid];
+  let pxy = unpack2x16float(bitcast<u32>(mv.x));
+  let pz0 = unpack2x16float(bitcast<u32>(mv.y));
+  let np = bitcast<u32>(mv.z);
+  let uv = unpack2x16float(bitcast<u32>(mv.w));
+
+  var lp = vec3<f32>(pxy.x, pxy.y, pz0.x);
+  var ln = normalize(vec3<f32>(
+    f32(np & 255u) / 127.5 - 1.0,
+    f32((np >> 8u) & 255u) / 127.5 - 1.0,
+    f32((np >> 16u) & 255u) / 127.5 - 1.0
+  ));
+  let part = (np >> 24u) & 255u;
+
+  let alive = 1.0 - step(0.5, collapse);
+  let breath = sin(t * (2.2 + enraged * 1.8)) * alive;
+  let slamSin = sin(slam * 3.14159) * alive;
+
+  // Drop arms naturally from T-pose, raise high on slam/cast!
+  if (part == 3u) {
+    let piv = vec3(15.5, 58.0, 0.0);
+    let dropZ = -0.82 * (1.0 - slamSin * 0.72);
+    let ang = -0.18 + breath * 0.08 - slamSin * 1.15;
+    lp = bRotX(bRotZ(lp - piv, dropZ), ang) + piv;
+    ln = bRotX(bRotZ(ln, dropZ), ang);
+  } else if (part == 4u) {
+    let piv = vec3(-15.5, 58.0, 0.0);
+    let dropZ = 0.82 * (1.0 - slamSin * 0.78);
+    let ang = -0.22 - breath * 0.08 - slamSin * 1.55;
+    lp = bRotX(bRotZ(lp - piv, dropZ), ang) + piv;
+    ln = bRotX(bRotZ(ln, dropZ), ang);
+  }
+
+  // Menacing breathing bob + death collapse forward
+  if (lp.y > 32.0) {
+    lp.y = lp.y + breath * 1.8;
+  }
+  if (collapse > 0.01) {
+    let fallAng = collapse * 1.38;
+    lp = bRotX(lp, fallAng);
+    ln = bRotX(ln, fallAng);
+    lp.y = max(lp.y - collapse * 12.0, 1.5);
+  }
+
+  let yaw = u.v[5].w;
+  let fwd = vec2<f32>(cos(yaw), sin(yaw));
+  let rgt = vec2<f32>(-fwd.y, fwd.x);
+  let wp = vec3<f32>(
+    u.v[5].x + rgt.x * lp.x + fwd.x * lp.z,
+    u.v[5].y + lp.y,
+    u.v[5].z + rgt.y * lp.x + fwd.y * lp.z
+  );
+  let wn = normalize(vec3<f32>(
+    rgt.x * ln.x + fwd.x * ln.z,
+    ln.y,
+    rgt.y * ln.x + fwd.y * ln.z
+  ));
+
+  let vp = mat4x4<f32>(u.v[0], u.v[1], u.v[2], u.v[3]);
+  var o: VSOut;
+  o.pos = vp * vec4(wp, 1.0);
+  o.worldPos = wp;
+  o.normal = wn;
+  o.uv = uv;
+  o.bfx = vec3(select(0.0, 1.0, part == 5u), hitFlash, enraged);
+  return o;
+}
+
+@fragment
+fn fs(in: VSOut) -> @location(0) vec4<f32> {
+  let arch = i32(u.v[6].y + 0.5);
+  let phase = u.v[7].z;
+  let collapse = u.v[7].y;
+  let t = u.v[4].w;
+
+  // Bilinear sample from 256x256 KayKit Skeleton texture
+  let fu = clamp(in.uv.x, 0.0, 0.999) * 255.0;
+  let fv = clamp(in.uv.y, 0.0, 0.999) * 255.0;
+  let x0 = u32(floor(fu));
+  let y0 = u32(floor(fv));
+  let x1 = min(x0 + 1u, 255u);
+  let y1 = min(y0 + 1u, 255u);
+  let tx = fract(fu);
+  let ty = fract(fv);
+  let c00 = fetchBossPx(x0, y0);
+  let c10 = fetchBossPx(x1, y0);
+  let c01 = fetchBossPx(x0, y1);
+  let c11 = fetchBossPx(x1, y1);
+  var alb = mix(mix(c00, c10, tx), mix(c01, c11, tx), ty);
+  alb = pow(alb, vec3(2.2));
+
+  // Archetype elemental palette & HDR rim/eye glow
+  var glowCol = vec3(1.8, 0.45, 0.12); // 0: Molten Magma Warlord
+  if (arch == 1) {
+    glowCol = vec3(0.85, 0.30, 1.95);  // 1: Spectral Void Lich
+    alb = alb * vec3(0.85, 0.80, 1.15);
+  } else if (arch == 2) {
+    glowCol = vec3(0.25, 1.75, 0.85);  // 2: Shadow Packet Reaper
+    alb = alb * vec3(0.75, 1.05, 0.88);
+  } else if (arch == 3) {
+    glowCol = vec3(1.95, 0.25, 0.35);  // 3: Iron Thundering Juggernaut
+    alb = alb * vec3(1.12, 0.85, 0.80);
+  }
+
+  let n = normalize(in.normal);
+  let sunDir = normalize(vec3(0.42, 0.78, -0.46));
+  let viewDir = normalize(u.v[4].xyz - in.worldPos);
+  let ndl = max(dot(n, sunDir), 0.0);
+  let cel = smoothstep(0.08, 0.28, ndl) * 0.56 + smoothstep(0.50, 0.75, ndl) * 0.34 + ndl * 0.14;
+  let hemi = mix(vec3(0.22, 0.18, 0.28), vec3(0.56, 0.52, 0.50), n.y * 0.5 + 0.5);
+  let rim = pow(1.0 - max(dot(n, viewDir), 0.0), 2.8);
+
+  var c = alb * (hemi + vec3(1.10, 0.98, 0.84) * cel);
+  let rageBoost = 1.0 + in.bfx.z * 0.85 + phase * 0.22;
+  let pulse = 0.82 + 0.18 * sin(t * (3.5 + in.bfx.z * 3.0));
+  c = c + glowCol * rim * 0.45 * rageBoost * pulse * (1.0 - collapse * 0.85);
+
+  // Blazing HDR eyes!
+  if (in.bfx.x > 0.5 && collapse < 0.5) {
+    c = glowCol * (1.65 + in.bfx.z * 0.9) * pulse;
+  }
+  // Hit flash & death desaturation
+  c = mix(c, vec3(1.6, 1.45, 1.35), clamp(in.bfx.y * 0.75, 0.0, 0.75));
+  if (collapse > 0.01) {
+    let g = dot(c, vec3(0.3, 0.59, 0.11));
+    c = mix(c, vec3(g * 0.55), collapse * 0.75);
+  }
+
+  // Distance fog matching world terrain
+  let dist = length(in.worldPos - u.v[4].xyz);
+  let f = clamp(1.0 - exp(-pow(max(dist - 360.0, 0.0) * 0.00052, 1.85)), 0.0, 0.78);
+  c = mix(c, vec3(0.14, 0.11, 0.19), f);
+  return vec4(c, 1.0);
+}
+`
+
 // ------------------------------------------------------------ 3D Renderer State
 
 const MAX_PILLARS: i32 = 8
@@ -1002,6 +1191,8 @@ const PROP_MESH_MAX_FLOATS: i32 = 16384
 const HERO_INST_BYTES: i32 = MAX_HERO3D * 48
 const HERO_MESH_MAX_FLOATS: i32 = 256000
 const HERO_TEX_OFFSET_BYTES: i32 = HERO_INST_BYTES + HERO_MESH_MAX_FLOATS * 4
+const BOSS_MESH_MAX_FLOATS: i32 = 320000
+const BOSS_TEX_OFFSET_BYTES: i32 = BOSS_MESH_MAX_FLOATS * 4
 
 export class World3D {
   hdrTarget: i32 = -1
@@ -1011,18 +1202,34 @@ export class World3D {
   pillarShader: i32 = -1
   propShader: i32 = -1
   heroShader: i32 = -1
+  bossShader: i32 = -1
   beaconShader: i32 = -1
   bloomShader: i32 = -1
   compShader: i32 = -1
   pillarBuf: i32 = -1
   propBuf: i32 = -1
   heroBuf: i32 = -1
+  bossBuf: i32 = -1
   texBuf: i32 = -1
   texUploaded: i32 = 0
   heroMeshUploaded: i32 = 0
   heroTexUploaded: i32 = 0
   heroMeshReady: boolean = false
   propMeshReady: boolean = false
+  bossMeshUploaded: i32 = 0
+  bossTexUploaded: boolean = false
+  bossMeshReady: boolean = false
+  bossActive: boolean = false
+  bossWX: f64 = 0.0
+  bossWY: f64 = 0.0
+  bossWZ: f64 = 0.0
+  bossYaw: f64 = 0.0
+  bossArch: i32 = 0
+  bossPhase: f64 = 0.0
+  bossEnraged: f64 = 0.0
+  bossSlam: f64 = 0.0
+  bossHitFlash: f64 = 0.0
+  bossCollapse: f64 = 0.0
   heroCount: i32 = 0
   propCount: i32 = 0
   propDirty: boolean = true
@@ -1121,6 +1328,56 @@ export class World3D {
     this.heroCount = this.heroCount + 1
   }
 
+  setBoss(
+    active: boolean,
+    wx: f64,
+    wy: f64,
+    wz: f64,
+    yaw: f64,
+    arch: i32,
+    phase: f64,
+    enraged: f64,
+    slam: f64,
+    hitFlash: f64,
+    collapse: f64
+  ): void {
+    this.bossActive = active
+    this.bossWX = wx
+    this.bossWY = wy
+    this.bossWZ = wz
+    this.bossYaw = yaw
+    this.bossArch = arch & 3
+    this.bossPhase = phase
+    this.bossEnraged = enraged
+    this.bossSlam = slam
+    this.bossHitFlash = hitFlash
+    this.bossCollapse = collapse
+  }
+
+  /** True if a terrain hill/ridge blocks line-of-sight from the 3D camera to world point (tx, ty, tz). */
+  isOccludedByTerrain(tx: f64, ty: f64, tz: f64, bossX: f64, bossZ: f64, hasBoss: boolean): boolean {
+    if (!this.vpReady) {
+      return false
+    }
+    const dx: f64 = tx - this.eyeX
+    const dy: f64 = ty - this.eyeY
+    const dz: f64 = tz - this.eyeZ
+    const dist2: f64 = dx * dx + dz * dz
+    if (dist2 < 120.0 * 120.0) {
+      return false
+    }
+    for (let i: i32 = 1; i <= 11; i++) {
+      const f: f64 = toF64(i) / 12.0
+      const sx: f64 = this.eyeX + dx * f
+      const sy: f64 = this.eyeY + dy * f
+      const sz: f64 = this.eyeZ + dz * f
+      if (terrainHeight(sx, sz, bossX, bossZ, hasBoss) > sy + 3.0) {
+        return true
+      }
+    }
+    return false
+  }
+
   setup(): void {
     this.hdrTarget = gfxTargetScaledDepth(1, GFX_FORMAT_RGBA16F)
     this.bloomTarget = gfxTargetScaled(2, GFX_FORMAT_RGBA16F)
@@ -1129,14 +1386,16 @@ export class World3D {
     this.pillarShader = gfxShaderDepth(PILLAR_WGSL, GFX_FORMAT_RGBA16F, GFX_BLEND_NONE, GFX_DEPTH_TEST_WRITE)
     this.propShader = gfxShaderDepth(PROP3D_WGSL, GFX_FORMAT_RGBA16F, GFX_BLEND_NONE, GFX_DEPTH_TEST_WRITE)
     this.heroShader = gfxShaderDepth(HERO_WGSL, GFX_FORMAT_RGBA16F, GFX_BLEND_NONE, GFX_DEPTH_TEST_WRITE)
+    this.bossShader = gfxShaderDepth(BOSS3D_WGSL, GFX_FORMAT_RGBA16F, GFX_BLEND_NONE, GFX_DEPTH_TEST_WRITE)
     this.beaconShader = gfxShaderDepth(BEACON_WGSL, GFX_FORMAT_RGBA16F, GFX_BLEND_ADD, GFX_DEPTH_TEST)
     this.bloomShader = gfxShader(BLOOM_WGSL, GFX_FORMAT_RGBA16F)
     this.compShader = gfxShader(COMP_WGSL, GFX_FORMAT_SCENE)
     this.pillarBuf = gfxStorage(MAX_PILLARS * 32)
     this.propBuf = gfxStorage(PROP_INST_BYTES + PROP_MESH_MAX_FLOATS * 4)
     this.heroBuf = gfxStorage(HERO_TEX_OFFSET_BYTES + 512 * 512 * 4)
+    this.bossBuf = gfxStorage(BOSS_TEX_OFFSET_BYTES + 256 * 256 * 4)
     this.texBuf = gfxStorage(3 * TILE_PIXELS * 4)
-    this.ready = this.hdrTarget >= 0 && this.terrainShader >= 0 && this.propShader >= 0 && this.heroShader >= 0 && this.compShader >= 0 && this.texBuf >= 0
+    this.ready = this.hdrTarget >= 0 && this.terrainShader >= 0 && this.propShader >= 0 && this.heroShader >= 0 && this.bossShader >= 0 && this.compShader >= 0 && this.texBuf >= 0
   }
 
   /** Streams 3 terrain tiles, then KayKit 3D meshes (~4 frames), then 512x512 KayKit texture atlas (4 frames). */
@@ -1198,6 +1457,31 @@ export class World3D {
       gfxStorageWrite(this.propBuf, PROP_INST_BYTES, chunk, cnt)
       this.propMeshReady = true
       return true
+    }
+    if (!this.bossMeshReady && BOSS3D_META[9] !== 0) {
+      const totalWords: i32 = BOSS3D_META[8]
+      const startW: i32 = this.bossMeshUploaded
+      if (startW < totalWords) {
+        const rem: i32 = totalWords - startW
+        const cnt: i32 = rem < TILE_PIXELS ? rem : TILE_PIXELS
+        const chunk: Float32Array = this.uploadChunk
+        for (let i: i32 = 0; i < cnt; i++) {
+          chunk[i] = bitsToF32(BOSS3D_DATA[startW + i])
+        }
+        gfxStorageWrite(this.bossBuf, startW * 4, chunk, cnt)
+        this.bossMeshUploaded = startW + cnt
+        return true
+      }
+      if (!this.bossTexUploaded && BOSS3D_META[10] !== 0) {
+        const chunk: Float32Array = this.uploadChunk
+        for (let i: i32 = 0; i < TILE_PIXELS; i++) {
+          chunk[i] = bitsToF32(BOSS3D_TEX[i])
+        }
+        gfxStorageWrite(this.bossBuf, BOSS_TEX_OFFSET_BYTES, chunk, TILE_PIXELS)
+        this.bossTexUploaded = true
+        this.bossMeshReady = true
+        return true
+      }
     }
     return false
   }
@@ -1463,6 +1747,35 @@ export class World3D {
           gfxUniform(22, toF64(this.clsOff[c]))
           gfxDrawInstanced(this.heroShader, vCnt, cnt)
         }
+      }
+    }
+
+    // 1d-2. Real CC0 KayKit 3D Skeleton Raid Boss — fully depth-tested behind hills, trees & Aegis monoliths!
+    if (this.bossActive && this.bossMeshReady && !uploadingTex) {
+      const vStart: i32 = BOSS3D_META[this.bossArch * 2]
+      const vCnt: i32 = BOSS3D_META[this.bossArch * 2 + 1]
+      if (vCnt > 0) {
+        gfxStorageBind(this.bossBuf)
+        for (let i: i32 = 0; i < 16; i++) {
+          gfxUniform(i, toF64(this.vp[i]))
+        }
+        gfxUniform(16, this.eyeX)
+        gfxUniform(17, this.eyeY)
+        gfxUniform(18, this.eyeZ)
+        gfxUniform(19, timeSec)
+        gfxUniform(20, this.bossWX)
+        gfxUniform(21, this.bossWY)
+        gfxUniform(22, this.bossWZ)
+        gfxUniform(23, this.bossYaw)
+        gfxUniform(24, toF64(vStart))
+        gfxUniform(25, toF64(this.bossArch))
+        gfxUniform(26, this.bossEnraged)
+        gfxUniform(27, this.bossSlam)
+        gfxUniform(28, this.bossHitFlash)
+        gfxUniform(29, this.bossCollapse)
+        gfxUniform(30, this.bossPhase)
+        gfxUniform(31, 0.0)
+        gfxDraw(this.bossShader, vCnt)
       }
     }
 
