@@ -18,7 +18,7 @@ Each 60 s hotspot period (`[1200k, 1200(k+1))`) has one boss, standing on the ho
 
 | Bits | Player (`STATE`, `TICK_END`) | Boss (`STATE`) |
 |---|---|---|
-| 0–1 | class: 0 Warrior, 1 Mage, 2 Ranger, 3 Cleric | phase: 0 above 2/3 HP, 1 above 1/3, 2 below, 3 dead |
+| 0–1 | class: 0 TCP Knight, 1 Socket Mage, 2 Packet Ranger, 3 Proxy Cleric | phase: 0 above 2/3 HP, 1 above 1/3, 2 below, 3 dead |
 | 2 | ghost: at 0 HP, deals no damage | enraged (period tick ≥ 1,140) |
 | 3–4 | HP quarter, 0–3 (100 HP is 3) | HP quarter, 0–3 |
 | 5–7 | action pose: 1 attack, 2 crit (rare/epic/skill 2), 3 mega-crit (legendary/mythic/skill 4), 4 jump (Spacebar / dash) | 0 |
@@ -43,9 +43,10 @@ Each 60 s hotspot period (`[1200k, 1200(k+1))`) has one boss, standing on the ho
 | Op | Name | Lane | Payload | When |
 |---|---|---|---|---|
 | `0xA8` | `CHAT` | reliable | `u8 len, text` (1–120 printable bytes, trimmed) | at most once per 40 ticks (2 s); rejected with `REJECT` if invalid or rate-limited |
-| `0xB0` | `CLASS` | reliable | `u8 class` (`0` Warrior, `1` Mage, `2` Ranger, `3` Cleric; masked `& 3`) | after `WELCOME`, whenever the player picks a class |
+| `0xB0` | `CLASS` | reliable | `u8 class` (`0` TCP Knight, `1` Socket Mage, `2` Packet Ranger, `3` Proxy Cleric; masked `& 3`) | after `WELCOME`, whenever the player picks a class |
 | `0xB2` | `JUMP` | reliable | *(empty)* | Spacebar leap: airborne for 11 ticks (0.55 s, 16-tick CD), dodges `WAVE` shockwave rings |
-| `0xB3` | `SKILL` | reliable | `u8 slot` (`2` heavy burst 4 s CD, `3` Hades dash + brief wave invuln 5 s CD, `4` class ultimate 10 s CD) | class skills on keys `2`–`4` (`1` / click sends core `USE`) |
+| `0xB3` | `SKILL` | reliable | `u8 slot` (`2` heavy AoE 4 s CD, `3` dash + brief wave invuln 5 s CD, `4` class ultimate 10 s CD) | class skills on keys `2`–`4` (`1` / click sends core `USE`) |
+| `0xB4` | `SPRINT` | reliable | `u8 on` (`0` off, `1` on) | Shift sprint toggle (1.65× movement speed for human players; never sent by bots) |
 
 ## Damage
 

@@ -30,8 +30,18 @@ const FONT_Y: i32 = 72
 const ATLAS = new Int32Array(1)
 export const WORLD_W: i32 = 1024
 export const WORLD_H: i32 = 768
-/** [0] = WebGPU texture id for world-atlas.png, [1] = world-atlas ready, [2] = sprites-atlas ready. */
-export const WORLD_META = new Int32Array(3)
+/** [0] worldTexId, [1] worldReady, [2] spritesReady, [3] unused, [4] hero3dReady. */
+export const WORLD_META = new Int32Array(5)
+/** [0..7] = (vStart, vCount) for classes 0..3, [8] = total u32 words, [9] = mesh ready, [10] = tex ready. */
+export const HERO3D_META = new Int32Array(12)
+/** Packed KayKit 3D hero vertices (4 u32 words per vertex, up to 64,000 verts). */
+export const HERO3D_DATA = new Int32Array(256000)
+/** 512x512 RGBA8 KayKit texture atlas (4 x 256x256 class textures). */
+export const HERO3D_TEX = new Int32Array(512 * 512)
+/** [0..7] = (vStart, vCount) for 4 KayKit nature props, [8] = total u32 words, [9] = ready. */
+export const PROP3D_META = new Int32Array(10)
+/** Packed KayKit 3D nature vertices (4 u32 words per vertex, up to 4,096 verts). */
+export const PROP3D_DATA = new Int32Array(16384)
 
 /** Makes the 512x512 RGBA8 atlas texture: call once in `start`, before `runApp`. */
 export const drawSetup = (): void => {
@@ -71,6 +81,7 @@ export const drawSetup = (): void => {
   const worldBlank: u8[] = new Array<u8>(WORLD_W * WORLD_H * 4)
   WORLD_META[0] = gfxAddTexture(worldBlank, WORLD_W, WORLD_H)
   WORLD_META[1] = 0
+  WORLD_META[4] = 0
 }
 
 const chan = (col: i32, shift: i32): f64 => toF64((col >> shift) & 0xff) / 255.0

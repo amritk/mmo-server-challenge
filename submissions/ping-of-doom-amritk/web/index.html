@@ -50,14 +50,14 @@
     <h1>Ping of <span>Doom</span></h1>
     <p>Every minute the ground shakes and a boss lands somewhere on the map. Run there with everyone else and bring him down before he escapes.</p>
     <div class="classes" id="classes">
-      <button type="button" class="cls on" data-c="0">Warrior<br><small>Broadsword · Cleave</small></button>
-      <button type="button" class="cls" data-c="1">Mage<br><small>Orb Staff · Arcane Bolt</small></button>
-      <button type="button" class="cls" data-c="2">Ranger<br><small>Longbow · Piercing Shot</small></button>
-      <button type="button" class="cls" data-c="3">Cleric<br><small>Sun Mace · Holy Smite</small></button>
+      <button type="button" class="cls on" data-c="0">TCP Knight<br><small>SYN Slash · 404 Cleave</small></button>
+      <button type="button" class="cls" data-c="1">Socket Mage<br><small>UDP Bolt · 504 Timeout</small></button>
+      <button type="button" class="cls" data-c="2">Packet Ranger<br><small>Ping Shot · Multicast</small></button>
+      <button type="button" class="cls" data-c="3">Proxy Cleric<br><small>200 OK Smite · Load Balance</small></button>
     </div>
     <input id="name" maxlength="16" placeholder="your name" autocomplete="off"><button id="play" disabled>Play</button>
     <div class="err" id="err"></div>
-    <div class="keys"><span class="k">W</span><span class="k">A</span><span class="k">S</span><span class="k">D</span> move · <span class="k">1</span><span class="k">2</span><span class="k">3</span><span class="k">4</span> or click skills · <span class="k">Space</span> jump over shockwaves · <span class="k">F</span> rush boss · <span class="k">Enter</span> chat<br>leap over cyan stadium waves &amp; step out of red rings · boss kills grant stacking 5-min Slayer buffs</div>
+    <div class="keys"><span class="k">W</span><span class="k">A</span><span class="k">S</span><span class="k">D</span> move · <span class="k">Shift</span> sprint · <span class="k">Drag</span> turn · <span class="k">Scroll</span> zoom · <span class="k">1</span><span class="k">2</span><span class="k">3</span><span class="k">4</span> skills · <span class="k">Space</span> jump · <span class="k">F</span> rush · <span class="k">Enter</span> chat<br>leap over cyan stadium waves or hide behind glowing monoliths · boss kills grant stacking 5-min Slayer buffs</div>
   </form>
 </div>
 <form id="chat-form"><input id="chat-in" maxlength="120" placeholder="say something nearby..." autocomplete="off"></form>
@@ -68,6 +68,7 @@
 
   const $ = (id) => document.getElementById(id);
   const canvas = $("game");
+  canvas.addEventListener("contextmenu", (e) => e.preventDefault());
   let mod = null;
 
   // CLIENT_UI words (client/main.ts): 0 wantJoin, 1 nameLen, 2 class, 3 joined,
@@ -91,7 +92,7 @@
   }, 500);
 
   try {
-    globalThis.game = await startGfx(canvas, "./wasm/game.wasm", {
+    globalThis.game = await startGfx(canvas, "./wasm/game.wasm?v=3d12", {
       loader,
       onError: (e) => { console.error(e); $("gone").style.display = "grid"; },
     });
@@ -119,10 +120,54 @@
           console.warn(url + " load skipped:", err);
         }
       };
+      const uploadHero3d = async () => {
+        try {
+          const [resBin, resTex, resProp] = await Promise.all([
+            fetch("./heroes3d.bin?v=2"),
+            fetch("./kaykit-atlas.png?v=1"),
+            fetch("./props3d.bin?v=2"),
+          ]);
+          const st = mod.views().storage;
+          if (resBin.ok && st.HERO3D_META && st.HERO3D_DATA) {
+            const u32 = new Uint32Array(await resBin.arrayBuffer());
+            if (u32.length > 8) {
+              for (let i = 0; i < 8; i++) st.HERO3D_META[i] = u32[i];
+              const nWords = Math.min(u32.length - 8, st.HERO3D_DATA.length);
+              st.HERO3D_DATA.set(u32.subarray(8, 8 + nWords));
+              st.HERO3D_META[8] = nWords;
+              st.HERO3D_META[9] = 1;
+            }
+          }
+          if (resTex.ok && st.HERO3D_TEX) {
+            const bmp = await createImageBitmap(await resTex.blob());
+            const oc = document.createElement("canvas");
+            oc.width = 512; oc.height = 512;
+            const ctx = oc.getContext("2d");
+            ctx.drawImage(bmp, 0, 0, 512, 512);
+            const img = ctx.getImageData(0, 0, 512, 512);
+            st.HERO3D_TEX.set(new Int32Array(img.data.buffer));
+            st.HERO3D_META[10] = 1;
+          }
+          if (resProp.ok && st.PROP3D_META && st.PROP3D_DATA) {
+            const pu32 = new Uint32Array(await resProp.arrayBuffer());
+            if (pu32.length > 8) {
+              for (let i = 0; i < 8; i++) st.PROP3D_META[i] = pu32[i];
+              const nw = Math.min(pu32.length - 8, st.PROP3D_DATA.length);
+              st.PROP3D_DATA.set(pu32.subarray(8, 8 + nw));
+              st.PROP3D_META[8] = nw;
+              st.PROP3D_META[9] = 1;
+            }
+          }
+          st.WORLD_META[4] = 1;
+        } catch (err) {
+          console.warn("heroes3d load skipped:", err);
+        }
+      };
       const st = mod.views().storage;
       await Promise.all([
         uploadPng("./world-atlas.png", 1024, 768, st.WORLD_META[0], 0, 1),
         uploadPng("./sprites-atlas.png", 512, 256, st.ATLAS[0], 128, 2),
+        uploadHero3d(),
       ]);
     })();
     $("play").disabled = false;
@@ -173,6 +218,7 @@
     canvas.focus({ preventScroll: true });
   };
   addEventListener("keydown", (e) => {
+    if (mod && e.key === "Shift") ui()[10] = 1;
     if (!mod || ui()[3] !== 1) return;
     if (e.key === "Enter" && chatForm.style.display !== "block") {
       e.preventDefault();
@@ -182,6 +228,61 @@
     } else if (e.key === "Escape" && chatForm.style.display === "block") {
       e.preventDefault();
       closeChat();
+    }
+  });
+  addEventListener("keyup", (e) => {
+    if (mod && e.key === "Shift") ui()[10] = 0;
+  });
+  addEventListener("blur", () => {
+    if (mod) {
+      const u = ui();
+      u[10] = 0; u[13] = 0; u[14] = 0;
+    }
+    if (document.pointerLockElement === canvas) document.exitPointerLock?.();
+  });
+
+  // ---- WoW-style Pointer Lock while turning camera (hides cursor cleanly!) ----
+  let lmbDragPx = 0;
+  canvas.addEventListener("mousedown", (e) => {
+    if (!mod) return;
+    const u = ui();
+    if (u[3] !== 1 || u[9] !== 0) return;
+    if (e.button === 2) {
+      u[13] = 1;
+      if (document.pointerLockElement !== canvas) canvas.requestPointerLock?.();
+    } else if (e.button === 0) {
+      u[14] = 1;
+      lmbDragPx = 0;
+    }
+  });
+  addEventListener("mousemove", (e) => {
+    if (!mod) return;
+    const u = ui();
+    if (u[3] !== 1 || u[9] !== 0) return;
+    if (u[13] === 1 || u[14] === 1) {
+      if (u[14] === 1 && u[13] === 0) {
+        lmbDragPx += Math.abs(e.movementX) + Math.abs(e.movementY);
+        if (lmbDragPx > 5 && document.pointerLockElement !== canvas) {
+          canvas.requestPointerLock?.();
+        }
+      }
+      u[11] = (u[11] | 0) + Math.round(e.movementX);
+      u[12] = (u[12] | 0) + Math.round(e.movementY);
+    }
+  });
+  addEventListener("mouseup", (e) => {
+    if (!mod) return;
+    const u = ui();
+    if (e.button === 2) u[13] = 0;
+    if (e.button === 0) u[14] = 0;
+    if (u[13] === 0 && u[14] === 0 && document.pointerLockElement === canvas) {
+      document.exitPointerLock?.();
+    }
+  });
+  document.addEventListener("pointerlockchange", () => {
+    if (document.pointerLockElement !== canvas && mod) {
+      const u = ui();
+      u[13] = 0; u[14] = 0;
     }
   });
   chatForm.onsubmit = (e) => {

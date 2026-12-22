@@ -10,7 +10,7 @@
 set -euo pipefail
 NODE_VERSION=22.18.0
 NODE_SHA256=c1bfeecf1d7404fa74728f9db72e697decbd8119ccc6f5a294d795756dfcfca7
-NISH_VERSION=0.70.0
+NISH_VERSION=0.74.0
 
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -q

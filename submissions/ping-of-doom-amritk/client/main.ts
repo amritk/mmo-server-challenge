@@ -12,7 +12,7 @@ import { GfxStick } from "nish/gfx/touch"
 import { GFX_NO_SOUND, gfxAddSound, gfxPlaySound } from "nish/gfx/audio"
 import { RASTER_SOLID, rasterMix, rasterPixel } from "nish/raster"
 import { SYNTH_NOISE, SYNTH_SQUARE, SYNTH_TRIANGLE, synthSilence, synthTone } from "nish/synth"
-import { ACTION_PRESS, EVENT_KEY, KEY_CHAR, KEY_DOWN, KEY_LEFT, KEY_RIGHT, KEY_SPACE, KEY_UP, MOUSE_LEFT } from "nish/term"
+import { ACTION_MOVE, ACTION_PRESS, ACTION_RELEASE, EVENT_KEY, EVENT_MOUSE, KEY_CHAR, KEY_DOWN, KEY_LEFT, KEY_RIGHT, KEY_SPACE, KEY_UP, MOUSE_LEFT, MOUSE_RIGHT } from "nish/term"
 import { bossEscapeLine, bossName, bossSpawnLine, bossTitle } from "../src/bosses"
 import { HOT_RADIUS } from "../src/core"
 import { SPR_CLASS_X, SPR_CLASS_Y, SPR_CRAB_X, SPR_CRAB_Y, SPR_DRAGON_X, SPR_DRAGON_Y, SPR_HAMMER_X, SPR_HAMMER_Y, SPR_ICON_X, SPR_ICON_Y, SPR_LAVA_X, SPR_LAVA_Y, SPR_LICH_X, SPR_LICH_Y, SPR_PILLAR_X, SPR_PILLAR_Y, SPR_ROCK_X, SPR_ROCK_Y, SPR_TITAN_X, SPR_TITAN_Y } from "./art"
@@ -27,6 +27,7 @@ const C_USE: i32 = 0x03
 const C_CLASS: i32 = 0xb0
 const C_JUMP: i32 = 0xb2
 const C_SKILL: i32 = 0xb3
+const C_SPRINT: i32 = 0xb4
 
 const S_WELCOME: i32 = 0x81
 const S_STATE: i32 = 0x82
@@ -140,6 +141,14 @@ const biomeMapCol = (b: i32): i32 => {
 }
 
 const MAX_PROJ: i32 = 160
+const MAX_AOE: i32 = 8
+const aoeActive: Int32Array = new Int32Array(MAX_AOE)
+const aoeX: Float64Array = new Float64Array(MAX_AOE)
+const aoeY: Float64Array = new Float64Array(MAX_AOE)
+const aoeR: Float64Array = new Float64Array(MAX_AOE)
+const aoeCol: Int32Array = new Int32Array(MAX_AOE)
+const aoeAge: Float64Array = new Float64Array(MAX_AOE)
+const aoeLife: Float64Array = new Float64Array(MAX_AOE)
 
 // Sounds
 const SND_SWING: i32 = 0
@@ -149,6 +158,7 @@ const SND_HURT: i32 = 3
 const SND_WIN: i32 = 4
 const SND_JUMP: i32 = 5
 const SND_DASH: i32 = 6
+const SND_ERR: i32 = 7
 
 // Module storage the page reads and writes (web/index.html):
 // PLAYER_NAME: the join card's name, 32 bytes packed 4 to a word.
@@ -185,6 +195,7 @@ const entSwing: Float64Array = new Float64Array(MAX_ENT)
 const entFace: Float64Array = new Float64Array(MAX_ENT)
 const entWalk: Float64Array = new Float64Array(MAX_ENT)
 const entSpeed: Float64Array = new Float64Array(MAX_ENT)
+const entYaw: Float64Array = new Float64Array(MAX_ENT)
 
 // Particles (zero-alloc fixed pool): kind 0 = glow spark, 1 = solid dust/confetti, 2 = expanding iso shockwave
 const partActive: Int32Array = new Int32Array(MAX_PART)
@@ -301,79 +312,79 @@ const classColor = (cls: i32): i32 => {
 
 const className = (cls: i32): string => {
   if (cls === 1) {
-    return "MAGE"
+    return "SOCKET MAGE"
   }
   if (cls === 2) {
-    return "RANGER"
+    return "PACKET RANGER"
   }
   if (cls === 3) {
-    return "CLERIC"
+    return "PROXY CLERIC"
   }
-  return "WARRIOR"
+  return "TCP KNIGHT"
 }
 
 const classAttackName = (cls: i32): string => {
   if (cls === 1) {
-    return "ARCANE BOLT"
+    return "UDP BOLT"
   }
   if (cls === 2) {
-    return "PIERCING SHOT"
+    return "PING SHOT"
   }
   if (cls === 3) {
-    return "HOLY SMITE"
+    return "200 OK SMITE"
   }
-  return "CLEAVE"
+  return "SYN SLASH"
 }
 
 const classCritName = (cls: i32): string => {
   if (cls === 1) {
-    return "METEOR NOVA"
+    return "ZERO-DAY"
   }
   if (cls === 2) {
-    return "STARFALL VOLLEY"
+    return "0MS HEADSHOT"
   }
   if (cls === 3) {
-    return "JUDGMENT"
+    return "TLS HANDSHAKE"
   }
-  return "EXECUTION"
+  return "SYN-ACK CRIT"
 }
 
 const classSkillName = (cls: i32, slot: i32): string => {
   if (slot === 2) {
     if (cls === 1) {
-      return "FROST NOVA"
+      return "DDOS NOVA"
     }
     if (cls === 2) {
-      return "MULTI-SHOT"
+      return "MULTICAST"
     }
     if (cls === 3) {
-      return "CONSECRATE"
+      return "LOAD BALANCE"
     }
-    return "WHIRLWIND"
+    return "404 CLEAVE"
   }
   if (slot === 3) {
     if (cls === 1) {
-      return "BLINK STEP"
+      return "WARP TUNNEL"
     }
     if (cls === 2) {
-      return "SHADOW ROLL"
+      return "JITTER ROLL"
     }
     if (cls === 3) {
-      return "AEGIS DASH"
+      return "CACHE BLINK"
     }
-    return "HEROIC DASH"
+    return "302 REDIRECT"
   }
   if (slot === 4) {
     if (cls === 1) {
-      return "CATACLYSM"
+      return "504 TIMEOUT"
     }
     if (cls === 2) {
-      return "PHOENIX RAIN"
+      return "FLOOD VOLLEY"
     }
     if (cls === 3) {
-      return "DIVINE WRATH"
+      return "99.99% WRATH"
     }
-    return "TITAN BREAKER"
+    return "500 OVERFLOW"
   }
   return classAttackName(cls)
 }
@@ -459,9 +470,22 @@ class GameState {
   mySwing: f64 = 0.0
   myCastText: string = ""
   myCastUntil: f64 = 0.0
+  castSlot: i32 = 0
+  castStartMs: f64 = 0.0
+  castDurMs: f64 = 0.0
+  castName: string = ""
+  errText: string = ""
+  errUntil: f64 = 0.0
+  slotFlash: i32 = 0
+  slotFlashUntil: f64 = 0.0
+  aoeCursor: i32 = 0
   myFace: f64 = 1.0
+  myYaw: f64 = 0.0
   myWalk: f64 = 0.0
   mySpeed: f64 = 0.0
+  myStamina: f64 = 100.0
+  mySprinting: boolean = false
+  sentSprint: boolean = false
   myDustCd: f64 = 0.0
   emberCd: f64 = 0.0
   autoRun: boolean = false
@@ -475,6 +499,17 @@ class GameState {
   camY: f64 = 5000.0
   camLean: f64 = 0.0
   camYaw: f64 = 0.0
+  camPitch: f64 = 0.27
+  camDist: f64 = 94.0
+  camManual: boolean = false
+  rmbDown: boolean = false
+  lmbDown: boolean = false
+  lastMouseX: i32 = 0
+  lastMouseY: i32 = 0
+  lmbDragDist: f64 = 0.0
+  propGridX: f64 = -99999.0
+  propGridY: f64 = -99999.0
+  propGridBossX: f64 = -99999.0
   camFwdX: f64 = 1.0
   camFwdY: f64 = 0.0
   camRightX: f64 = 0.0
@@ -551,7 +586,6 @@ class GameState {
     m.bindPadStick(this.aMove, -1, GFX_AXIS_LEFT_X, GFX_AXIS_LEFT_Y, 0.2)
     m.bindStick(this.aMove, this.stick)
     m.bindKey(this.aAttack, KEY_CHAR, 49, 0.0, 0.0)
-    m.bindMouse(this.aAttack, MOUSE_LEFT, 0.0, 0.0)
     m.bindPadButton(this.aAttack, -1, GFX_PAD_SOUTH, 0.0, 0.0)
     m.bindKey(this.aRun, KEY_CHAR, 102, 0.0, 0.0)
     m.bindPadButton(this.aRun, -1, GFX_PAD_NORTH, 0.0, 0.0)
@@ -658,11 +692,65 @@ class GameState {
     socketSend(txBuf, 0, 15)
   }
 
+  sendSprint(on: boolean): void {
+    putU16(txBuf, 0, 2)
+    setB(txBuf, 2, C_SPRINT)
+    setB(txBuf, 3, on ? 1 : 0)
+    socketSend(txBuf, 0, 4)
+  }
+
+  showErr(msg: string): void {
+    this.errText = msg
+    this.errUntil = this.nowTime + 1500.0
+    playSound(SND_ERR)
+  }
+
+  spawnAoe(x: f64, y: f64, r: f64, col: i32, life: f64): void {
+    const i: i32 = this.aoeCursor
+    this.aoeCursor = (i + 1) % MAX_AOE
+    aoeActive[i] = 1
+    aoeX[i] = x
+    aoeY[i] = y
+    aoeR[i] = r
+    aoeCol[i] = col
+    aoeAge[i] = 0.0
+    aoeLife[i] = life
+  }
+
+  bossDist(): f64 {
+    if (this.bossId === toU32(0) || !this.bossAlive) {
+      return 99999.0
+    }
+    const dx: f64 = this.bossX - this.myVX
+    const dy: f64 = this.bossY - this.myVY
+    return Math.sqrt(dx * dx + dy * dy)
+  }
+
   sendUse(): void {
-    if (!this.joined || this.nowTime - this.lastUseMs < 1000.0) {
+    if (!this.joined) {
+      return
+    }
+    if (this.myHp <= 0) {
+      this.showErr("CANNOT ATTACK WHILE DEAD")
+      return
+    }
+    if (this.nowTime - this.lastUseMs < 1000.0) {
+      this.showErr("ABILITY NOT READY")
+      return
+    }
+    if (this.castSlot !== 0) {
+      this.showErr("ALREADY CASTING")
+      return
+    }
+    const hasBoss: boolean = this.bossId !== toU32(0) && this.bossAlive
+    const dist: f64 = hasBoss ? this.bossDist() : 0.0
+    if (hasBoss && dist > REACH + 10.0) {
+      this.showErr(`OUT OF RANGE (${toI32(dist)}/${toI32(REACH)}M)`)
       return
     }
     this.lastUseMs = this.nowTime
+    this.slotFlash = 1
+    this.slotFlashUntil = this.nowTime + 220.0
     this.useSeq = this.useSeq + toU32(1)
     putU16(txBuf, 0, 5)
     setB(txBuf, 2, C_USE)
@@ -670,18 +758,15 @@ class GameState {
     socketSend(txBuf, 0, 7)
     this.mySwing = 1.0
     this.myCastText = `${classAttackName(this.myCls)}!`
-    this.myCastUntil = this.nowTime + 550.0
-    if (this.bossId !== toU32(0) && this.bossAlive) {
-      const bdx: f64 = (this.bossX - this.myVX) - (this.bossY - this.myVY)
+    this.myCastUntil = this.nowTime + 650.0
+    if (hasBoss) {
+      const bdx: f64 = (this.bossX - this.myVX) * this.camRightX + (this.bossY - this.myVY) * this.camRightY
       if (bdx < -1.0) {
         this.myFace = -1.0
       } else if (bdx > 1.0) {
         this.myFace = 1.0
       }
-      const d2: f64 = (this.bossX - this.myVX) * (this.bossX - this.myVX) + (this.bossY - this.myVY) * (this.bossY - this.myVY)
-      if (d2 <= (REACH + 20.0) * (REACH + 20.0)) {
-        this.spawnAttackFx(this.myVX, this.myVY, this.myCls, 1, true)
-      }
+      this.spawnAttackFx(this.myVX, this.myVY, this.myCls, 1, true)
     }
     playSound(SND_SWING)
   }
@@ -700,14 +785,48 @@ class GameState {
   }
 
   sendSkill(slot: i32): void {
-    if (!this.joined || this.myHp <= 0 || slot < 2 || slot > 4) {
+    if (!this.joined || slot < 2 || slot > 4) {
+      return
+    }
+    if (this.myHp <= 0) {
+      this.showErr("CANNOT CAST WHILE DEAD")
       return
     }
     const cdMs: f64 = slot === 2 ? 4000.0 : slot === 3 ? 5000.0 : 10000.0
     const lastMs: f64 = slot === 2 ? this.lastSkill2Ms : slot === 3 ? this.lastSkill3Ms : this.lastSkill4Ms
     if (this.nowTime - lastMs < cdMs) {
+      const rem: i32 = toI32(Math.ceil((cdMs - (this.nowTime - lastMs)) / 100.0))
+      this.showErr(`ON COOLDOWN (${rem / 10}.${rem % 10}S)`)
       return
     }
+    // Skill 3 (Hades Dash) is ALWAYS instant and cancels any active cast so you can reactively dodge!
+    if (slot === 3) {
+      this.castSlot = 0
+      this.fireSkillNow(3)
+      return
+    }
+    if (this.castSlot !== 0) {
+      this.showErr("ALREADY CASTING")
+      return
+    }
+    // Range check before starting cast (max range = 345u for skills 2 & 4)
+    const maxR: f64 = REACH * 1.15
+    if (this.bossId !== toU32(0) && this.bossAlive) {
+      const dist: f64 = this.bossDist()
+      if (dist > maxR) {
+        this.showErr(`OUT OF RANGE (${toI32(dist)}/${toI32(maxR)}M)`)
+        return
+      }
+    }
+    // Start WoW-style cast bar: Skill 2 = 0.45s AoE, Skill 4 = 1.10s Ultimate!
+    this.castSlot = slot
+    this.castStartMs = this.nowTime
+    this.castDurMs = slot === 2 ? 450.0 : 1100.0
+    this.castName = classSkillName(this.myCls, slot)
+    this.spawnPart(this.myVX, this.myVY, 0.0, 0.0, 0.0, 0.0, this.castDurMs / 1000.0, slot === 4 ? 72.0 : 48.0, slot === 4 ? 0xffcf5a : classColor(this.myCls), 2)
+  }
+
+  fireSkillNow(slot: i32): void {
     if (slot === 2) {
       this.lastSkill2Ms = this.nowTime
     } else if (slot === 3) {
@@ -715,16 +834,17 @@ class GameState {
     } else {
       this.lastSkill4Ms = this.nowTime
     }
+    this.slotFlash = slot
+    this.slotFlashUntil = this.nowTime + 240.0
     putU16(txBuf, 0, 2)
     setB(txBuf, 2, C_SKILL)
     setB(txBuf, 3, slot)
     socketSend(txBuf, 0, 4)
     this.mySwing = 1.0
     this.myCastText = `${classSkillName(this.myCls, slot)}!`
-    this.myCastUntil = this.nowTime + 750.0
+    this.myCastUntil = this.nowTime + 900.0
     const col: i32 = classColor(this.myCls)
     if (slot === 3) {
-      // Hades-style snappy Dash + brief wave invulnerability hop
       let ddx: f64 = this.curDx
       let ddy: f64 = this.curDy
       const dl: f64 = Math.sqrt(ddx * ddx + ddy * ddy)
@@ -741,21 +861,30 @@ class GameState {
       if (this.myJumpT < 0.35) {
         this.myJumpT = 0.35
       }
-      this.spawnPart(this.myVX, this.myVY, 0.0, 0.0, 0.0, 0.0, 0.32, 42.0, col, 2)
-      this.spawnBurst(this.myVX, this.myVY, 10.0, 10, 95.0, col, 0, 3.6)
+      this.spawnPart(this.myVX, this.myVY, 0.0, 0.0, 0.0, 0.0, 0.32, 46.0, 0x38e8ff, 2)
+      this.spawnBurst(this.myVX, this.myVY, 10.0, 12, 95.0, 0x38e8ff, 0, 3.8)
       playSound(SND_DASH)
     } else {
       const actLvl: i32 = slot === 4 ? 3 : 2
-      this.spawnPart(this.myVX, this.myVY, 0.0, 0.0, 0.0, 0.0, slot === 4 ? 0.55 : 0.38, slot === 4 ? 110.0 : 64.0, slot === 4 ? 0xffcf5a : col, 2)
-      this.spawnBurst(this.myVX, this.myVY, 14.0, slot === 4 ? 18 : 10, slot === 4 ? 130.0 : 85.0, slot === 4 ? 0xffcf5a : col, 0, slot === 4 ? 4.5 : 3.4)
-      if (this.bossId !== toU32(0) && this.bossAlive) {
-        const d2: f64 = (this.bossX - this.myVX) * (this.bossX - this.myVX) + (this.bossY - this.myVY) * (this.bossY - this.myVY)
-        if (d2 <= (REACH * 1.2) * (REACH * 1.2)) {
+      const hasLiveBoss: boolean = this.bossId !== toU32(0) && this.bossAlive && this.bossDist() <= REACH * 1.18
+      const aoeTargetX: f64 = hasLiveBoss ? this.bossX : this.myVX
+      const aoeTargetY: f64 = hasLiveBoss ? this.bossY : this.myVY
+      const aoeRad: f64 = slot === 4 ? 165.0 : 115.0
+      const aoeColUse: i32 = slot === 4 ? 0xffcf5a : col
+      // Visible persistent AoE ground zone + shockwave + multi-projectile burst!
+      this.spawnAoe(aoeTargetX, aoeTargetY, aoeRad, aoeColUse, slot === 4 ? 1.4 : 0.95)
+      this.spawnPart(aoeTargetX, aoeTargetY, 0.0, 0.0, 0.0, 0.0, slot === 4 ? 0.65 : 0.42, aoeRad, aoeColUse, 2)
+      this.spawnBurst(aoeTargetX, aoeTargetY, 16.0, slot === 4 ? 26 : 14, slot === 4 ? 150.0 : 95.0, aoeColUse, 0, slot === 4 ? 5.0 : 3.6)
+      if (hasLiveBoss) {
+        this.spawnAttackFx(this.myVX, this.myVY, this.myCls, actLvl, true)
+        if (slot === 4) {
           this.spawnAttackFx(this.myVX, this.myVY, this.myCls, actLvl, true)
         }
       }
-      if (slot === 4 && this.shake < 0.45) {
-        this.shake = 0.45
+      if (slot === 4 && this.shake < 0.55) {
+        this.shake = 0.55
+      } else if (slot === 2 && this.shake < 0.25) {
+        this.shake = 0.25
       }
       playSound(slot === 4 ? SND_CRIT : SND_SWING)
     }
@@ -838,6 +967,7 @@ class GameState {
       entFace[i] = entFace[last]
       entWalk[i] = entWalk[last]
       entSpeed[i] = entSpeed[last]
+      entYaw[i] = entYaw[last]
     }
   }
 
@@ -940,6 +1070,7 @@ class GameState {
           entFace[idx] = 1.0
           entWalk[idx] = (x + y) * 0.07
           entSpeed[idx] = 0.0
+          entYaw[idx] = 0.0
         }
         if ((fl >> 5) !== 0 && (entFlags[idx] >> 5) === 0) {
           entSwing[idx] = 1.0
@@ -1274,11 +1405,48 @@ class GameState {
       }
     }
     if (!this.joined || CLIENT_UI[9] !== 0) {
+      this.rmbDown = false
+      this.lmbDown = false
       return
     }
+    if (!input.focused) {
+      this.rmbDown = false
+      this.lmbDown = false
+    }
+    // WoW-style Scroll Wheel Zoom (52u close hero cam .. 240u wide raid cam)
+    if (input.wheelY !== 0.0) {
+      this.camDist = fmax(52.0, fmin(240.0, this.camDist + input.wheelY * 0.16))
+    }
+    // Q / E keyboard camera turning (for trackpads or one-hand play)
+    const dtTurn: f64 = STEP_MS / 1000.0
+    if (input.isDown(KEY_CHAR, 113)) {
+      this.camYaw = this.camYaw - 2.35 * dtTurn
+      this.camManual = true
+    }
+    if (input.isDown(KEY_CHAR, 101)) {
+      this.camYaw = this.camYaw + 2.35 * dtTurn
+      this.camManual = true
+    }
+    // WoW Pointer Lock raw mouse turning (cursor hidden while turning, ZERO screen-edge limit!)
+    const plRmb: boolean = CLIENT_UI[13] !== 0
+    const plLmb: boolean = CLIENT_UI[14] !== 0
+    this.rmbDown = plRmb
+    this.lmbDown = plLmb
+    const rawDX: i32 = CLIENT_UI[11]
+    const rawDY: i32 = CLIENT_UI[12]
+    if (rawDX !== 0 || rawDY !== 0) {
+      CLIENT_UI[11] = 0
+      CLIENT_UI[12] = 0
+      this.camYaw = this.camYaw + toF64(rawDX) * 0.0052
+      this.camPitch = fmax(0.08, fmin(0.88, this.camPitch + toF64(rawDY) * 0.0040))
+      this.camManual = true
+      if (plLmb) {
+        this.lmbDragDist = this.lmbDragDist + Math.abs(toF64(rawDX)) + Math.abs(toF64(rawDY))
+      }
+    }
     // GfxActionMap samples whether a key is held once a step, so a press and
-    // release inside one step never reads as pressed: the step's key events
-    // catch those taps.
+    // release inside one step never reads as pressed: the step's key & mouse events
+    // catch those taps + quick left-click basic attack!
     let keyAttack: boolean = false
     let keyJump: boolean = false
     let keySkill: i32 = 0
@@ -1299,6 +1467,14 @@ class GameState {
         } else if (ev.key === KEY_CHAR && ev.code === 102) {
           keyRun = true
         }
+      } else if (ev.type === EVENT_MOUSE) {
+        if (ev.action === ACTION_PRESS && ev.button === MOUSE_LEFT) {
+          this.lmbDragDist = 0.0
+        } else if (ev.action === ACTION_RELEASE && ev.button === MOUSE_LEFT) {
+          if (this.lmbDragDist < 8.0) {
+            keyAttack = true
+          }
+        }
       }
     }
     if (keyJump) {
@@ -1312,9 +1488,16 @@ class GameState {
     }
     if (this.map.pressed(this.aRun) || keyRun || tapRun) {
       this.autoRun = !this.autoRun
+      if (this.autoRun) {
+        this.camManual = false
+      }
     }
-    const sx: f64 = this.map.x(this.aMove)
-    const sy: f64 = this.map.y(this.aMove)
+    let sx: f64 = this.map.x(this.aMove)
+    let sy: f64 = this.map.y(this.aMove)
+    // Classic WoW: holding BOTH left + right mouse buttons runs forward!
+    if (this.lmbDown && this.rmbDown && sx === 0.0 && sy === 0.0) {
+      sy = -1.0
+    }
     if (sx !== 0.0 || sy !== 0.0) {
       this.autoRun = false
     }
@@ -1344,6 +1527,80 @@ class GameState {
       if (l > 0.0) {
         dx = Math.round(dx / l * 1000.0) / 1000.0
         dy = Math.round(dy / l * 1000.0) / 1000.0
+      }
+    }
+
+    if (dx !== 0.0 || dy !== 0.0) {
+      // Solid collision against 3D trees, boulders & 4 Runic Cover Monoliths (smooth tangent slide!)
+      const hasA: boolean = this.bossAlive || this.hasRumble || this.bossId !== toU32(0)
+      const ax: f64 = this.bossAlive ? this.bossX : this.hasRumble ? this.rumbleX : this.bossX
+      const ay: f64 = this.bossAlive ? this.bossY : this.hasRumble ? this.rumbleY : this.bossY
+      const lookAhead: f64 = this.mySprinting ? 18.0 : 12.0
+      const nx: f64 = this.myVX + dx * lookAhead
+      const ny: f64 = this.myVY + dy * lookAhead
+      const cell3: f64 = 200.0
+      const gx0: i32 = toI32(Math.floor(this.myVX / cell3))
+      const gy0: i32 = toI32(Math.floor(this.myVY / cell3))
+      for (let gx: i32 = gx0 - 1; gx <= gx0 + 1; gx++) {
+        for (let gy: i32 = gy0 - 1; gy <= gy0 + 1; gy++) {
+          const h: f64 = tileHash(gx, gy)
+          if (h < 0.62) {
+            continue
+          }
+          const jx: f64 = (tileHash(gx * 13 + 7, gy * 17 + 3) - 0.5) * 115.0
+          const jy: f64 = (tileHash(gy * 19 + 5, gx * 11 + 9) - 0.5) * 115.0
+          const ox: f64 = (toF64(gx) + 0.5) * cell3 + jx
+          const oy: f64 = (toF64(gy) + 0.5) * cell3 + jy
+          if (hasA && (ox - ax) * (ox - ax) + (oy - ay) * (oy - ay) < 385.0 * 385.0) {
+            continue
+          }
+          const kind: i32 = h > 0.85 ? 1 : 0
+          const sc3: f64 = kind === 0 ? 0.85 + (h - 0.62) * 1.85 : 0.85 + (h - 0.85) * 2.2
+          const baseColR: f64 = kind === 0 ? 15.0 : 25.0
+          const colR: f64 = baseColR * sc3 + 6.0
+          const vx: f64 = nx - ox
+          const vy: f64 = ny - oy
+          const d2: f64 = vx * vx + vy * vy
+          if (d2 < colR * colR && d2 > 0.01) {
+            const dl: f64 = Math.sqrt(d2)
+            const ux: f64 = vx / dl
+            const uy: f64 = vy / dl
+            const into: f64 = dx * ux + dy * uy
+            if (into < 0.0) {
+              dx = dx - ux * into
+              dy = dy - uy * into
+            }
+          }
+        }
+      }
+      if (hasA) {
+        for (let k: i32 = 0; k < 4; k++) {
+          const ang: f64 = 0.78539816 + toF64(k) * 1.57079633
+          const px: f64 = ax + Math.cos(ang) * 215.0
+          const py: f64 = ay + Math.sin(ang) * 215.0
+          const colR: f64 = 34.0
+          const vx: f64 = nx - px
+          const vy: f64 = ny - py
+          const d2: f64 = vx * vx + vy * vy
+          if (d2 < colR * colR && d2 > 0.01) {
+            const dl: f64 = Math.sqrt(d2)
+            const ux: f64 = vx / dl
+            const uy: f64 = vy / dl
+            const into: f64 = dx * ux + dy * uy
+            if (into < 0.0) {
+              dx = dx - ux * into
+              dy = dy - uy * into
+            }
+          }
+        }
+      }
+      const sl: f64 = Math.sqrt(dx * dx + dy * dy)
+      if (sl > 0.08) {
+        dx = Math.round(dx / sl * 1000.0) / 1000.0
+        dy = Math.round(dy / sl * 1000.0) / 1000.0
+      } else {
+        dx = 0.0
+        dy = 0.0
       }
     }
 
@@ -1395,10 +1652,10 @@ class GameState {
     const ddy: f64 = sy1 - sy0
     const slen: f64 = Math.sqrt(ddx * ddx + ddy * ddy)
     const ang: f64 = Math.atan2(ddy, ddx)
-    // Soft elongated directional shadow cast across the 3D ground
-    this.dr.ellipseRot(mx, my, slen * 0.55 + rad * 0.45, rad * 0.42, ang, 0x05030a, alpha * 0.48)
-    // Tight contact AO shadow directly under the feet so the character feels physically planted
-    this.dr.ellipse(sx0, sy0, rad * 0.95, rad * 0.34, 0x030206, alpha * 0.78)
+    // Soft feathered directional shadow cast across the 3D ground (no harsh opaque black disk!)
+    this.dr.ellipseRot(mx, my, slen * 0.55 + rad * 0.45, rad * 0.40, ang, 0x05030a, alpha * 0.24)
+    this.dr.ellipse(sx0, sy0, rad * 1.15, rad * 0.40, 0x05030a, alpha * 0.20)
+    this.dr.ellipse(sx0, sy0, rad * 0.72, rad * 0.24, 0x030206, alpha * 0.34)
   }
 
   projDepth(wx: f64, wy: f64): f64 {
@@ -1473,421 +1730,15 @@ class GameState {
 
   // 3-Biome Nano Banana Continent: smooth horizon crossfade, perspective-depth floor blending & dithered 3D props.
   drawGround(): void {
-    const vw: f64 = toF64(this.vw)
-    const vh: f64 = toF64(this.vh)
-    const hasW: boolean = this.dr.hasWorld()
-
-    // Track zone changes for WoW-style "ENTERING: ..." banner
+    // Track zone changes for WoW-style "ENTERING: ..." banner.
+    // All world geometry (sky, mountains, textured 3D terrain, colossal 3D trees/spires,
+    // 4 LoS Cover Monoliths, Sky Beacon, and 3D Heroes) is rendered in world3d.ts!
     const myB: i32 = biomeAt(this.myVX, this.myVY)
     if (this.joined && myB !== this.curBiome) {
       if (this.curBiome >= 0) {
         this.zoneBannerUntil = this.nowTime + 3200.0
       }
       this.curBiome = myB
-    }
-
-    // When the real 3D WebGPU pass (world3d.ts) is active, it already rendered the 3D sky,
-    // distant mountain silhouettes, 3D rolling terrain, boss corruption, and 4 functional LoS
-    // Cover Monoliths — here we only layer crisp painted biome flora & outer grove landmarks
-    // outside the clean boss clearing (R > 360u) so the painted art style glues into the 3D hills!
-    if (this.w3d.ready && gfxPassesReady()) {
-      if (hasW) {
-        const hasA: boolean = this.bossAlive || this.hasRumble || this.bossId !== toU32(0)
-        const ax: f64 = this.bossAlive ? this.bossX : this.hasRumble ? this.rumbleX : this.bossX
-        const ay: f64 = this.bossAlive ? this.bossY : this.hasRumble ? this.rumbleY : this.bossY
-        const cell: f64 = 150.0
-        const cxW: f64 = this.myVX + this.camFwdX * 360.0
-        const cyW: f64 = this.myVY + this.camFwdY * 360.0
-        const gx0: i32 = toI32(Math.floor(cxW / cell))
-        const gy0: i32 = toI32(Math.floor(cyW / cell))
-        let propN: i32 = 0
-        for (let gx: i32 = gx0 - 5; gx <= gx0 + 5; gx++) {
-          for (let gy: i32 = gy0 - 5; gy <= gy0 + 5; gy++) {
-            const jx: f64 = (tileHash(gx * 13 + 7, gy * 17 + 3) - 0.5) * 60.0
-            const jy: f64 = (tileHash(gy * 19 + 5, gx * 11 + 9) - 0.5) * 60.0
-            const wx: f64 = (toF64(gx) + 0.5) * cell + jx
-            const wy: f64 = (toF64(gy) + 0.5) * cell + jy
-            if (wx < 20.0 || wx >= 9980.0 || wy < 20.0 || wy >= 9980.0) {
-              continue
-            }
-            // Keep the boss combat clearing (R < 365u) 100% clean for mechanical readability!
-            if (hasA) {
-              const adx: f64 = wx - ax
-              const ady: f64 = wy - ay
-              if (adx * adx + ady * ady < 365.0 * 365.0) {
-                continue
-              }
-            }
-            const d: f64 = this.projDepth(wx, wy)
-            if (d < 85.0 || d > 1350.0) {
-              continue
-            }
-            const sx: f64 = this.isoX(wx, wy)
-            const sy: f64 = this.isoY(wx, wy)
-            if (sx < -120.0 || sx > vw + 120.0 || sy < -40.0 || sy > vh + 100.0) {
-              continue
-            }
-            const ps: f64 = this.projScale(d)
-            const h: f64 = tileHash(gx, gy)
-            const tb: i32 = biomeAt(wx, wy)
-            const fogK: f64 = this.fogFactor(d)
-            const tint: i32 = fogK > 0.02 ? rasterMix(0xffffff, this.fogColorAt(wx, wy), fogK) : 0xffffff
-            const fade: f64 = fmax(0.0, 1.0 - fmax(0.0, d - 160.0) / 1190.0)
-            if (h < 0.24) {
-              // Crisp painted ground flora/decal (wildflowers in Emerald Plains, magma cracks, arcane rifts)
-              const fw: f64 = (82.0 + h * 110.0) * ps
-              const tx: i32 = tb === 1 ? 512 : 0
-              const ty: i32 = tb === 2 ? 640 : 512
-              this.dr.worldQuad(tx, ty, 128, 128, sx, sy, fw, fw * 0.42, 0.5, 0.5, 0.0, tint, 0.85 * fade)
-            } else if (h > 0.78 && propN < MAX_PROPS) {
-              // Outer biome groves/boulders framing the open-world clearing
-              propDepth[propN] = d
-              propX[propN] = sx
-              propY[propN] = sy
-              propScale[propN] = ps * (1.25 + (h - 0.78) * 2.5)
-              propFade[propN] = fade
-              propKind[propN] = h > 0.90 ? 3 : 1
-              propBiome[propN] = tb
-              propN = propN + 1
-            }
-          }
-        }
-        // Depth-sort outer grove props farthest -> nearest
-        for (let i: i32 = 1; i < propN; i++) {
-          const kd: f64 = propDepth[i]
-          const kx: f64 = propX[i]
-          const ky: f64 = propY[i]
-          const ks: f64 = propScale[i]
-          const kf: f64 = propFade[i]
-          const kk: i32 = propKind[i]
-          const kb: i32 = propBiome[i]
-          let j: i32 = i - 1
-          while (j >= 0 && propDepth[j] < kd) {
-            propDepth[j + 1] = propDepth[j]
-            propX[j + 1] = propX[j]
-            propY[j + 1] = propY[j]
-            propScale[j + 1] = propScale[j]
-            propFade[j + 1] = propFade[j]
-            propKind[j + 1] = propKind[j]
-            propBiome[j + 1] = propBiome[j]
-            j = j - 1
-          }
-          propDepth[j + 1] = kd
-          propX[j + 1] = kx
-          propY[j + 1] = ky
-          propScale[j + 1] = ks
-          propFade[j + 1] = kf
-          propKind[j + 1] = kk
-          propBiome[j + 1] = kb
-        }
-        for (let i: i32 = 0; i < propN; i++) {
-          const sx: f64 = propX[i]
-          const sy: f64 = propY[i]
-          const ps: f64 = propScale[i]
-          const fade: f64 = propFade[i]
-          const kind: i32 = propKind[i]
-          const tb: i32 = propBiome[i]
-          const baseSz: f64 = kind === 3 && tb >= 1 ? 92.0 : 68.0
-          const pw: f64 = baseSz * ps
-          const fogK: f64 = this.fogFactor(propDepth[i])
-          const fogCol: i32 = tb === 1 ? 0x1c3630 : tb === 2 ? 0x1a0f2e : 0x291316
-          const tint: i32 = fogK > 0.02 ? rasterMix(0xffffff, fogCol, fogK) : 0xffffff
-          this.dr.ellipse(sx, sy + 2.0 * ps, pw * 0.36, pw * 0.11, 0x050308, 0.58 * fade)
-          const tx: i32 = (tb === 1 ? 512 : 0) + kind * 128
-          const ty: i32 = tb === 2 ? 640 : 512
-          this.dr.worldQuad(tx, ty, 128, 128, sx, sy + 3.0 * ps, pw, pw, 0.5, 0.94, 0.0, tint, fade)
-        }
-      }
-      return
-    }
-
-    // Horizon biome weights (evaluated slightly ahead of camera so the sky shifts as you approach a border)
-    const hLookX: f64 = this.myVX + this.camFwdX * 350.0
-    const hLookY: f64 = this.myVY + this.camFwdY * 350.0
-    const hw0: f64 = biomeWeight(hLookX, hLookY, 0)
-    const hw1: f64 = biomeWeight(hLookX, hLookY, 1)
-    const hw2: f64 = biomeWeight(hLookX, hLookY, 2)
-    const domB: i32 = hw1 >= hw0 && hw1 >= hw2 ? 1 : hw2 >= hw0 && hw2 >= hw1 ? 2 : 0
-
-    // Full-screen tilted-down WoW Raid Terrain Floor (y = 0..vh, ZERO fake skybox wallpaper!)
-    // Uses 256x256 organic low-frequency seamless terrain textures at (bm*256, 256) in world-atlas.png.
-    const floorBgCol: i32 = domB === 1 ? 0x101c14 : domB === 2 ? 0x100c1b : 0x18100c
-    this.dr.clear(floorBgCol)
-    if (hasW) {
-      const bands: i32 = 44
-      const tileWorld: f64 = 210.0
-      const fwdMe: f64 = this.myVX * this.camFwdX + this.myVY * this.camFwdY
-      const sideMe: f64 = this.myVX * this.camRightX + this.myVY * this.camRightY
-      const baseY: f64 = vh * 0.78
-      for (let b: i32 = 0; b < bands; b++) {
-        const y0: f64 = vh * toF64(b) / toF64(bands)
-        const y1: f64 = vh * toF64(b + 1) / toF64(bands)
-        // Invert isoY: sy = baseY - (d - 240) * 1.88 * (240 / d) -> d = 240 * 451.2 / (451.2 - (baseY - sy))
-        const denom0: f64 = fmax(22.0, 451.2 - (baseY - y0))
-        const denom1: f64 = fmax(22.0, 451.2 - (baseY - y1))
-        const perspNum: f64 = 108288.0
-        const d0: f64 = perspNum / denom0
-        const d1: f64 = perspNum / denom1
-        const dm: f64 = (d0 + d1) * 0.5
-        const fwd0: f64 = d0 - 240.0
-        const fwd1: f64 = d1 - 240.0
-        const fwdM: f64 = dm - 240.0
-        const ps: f64 = 240.0 / dm
-        const tw: f64 = tileWorld * 2.35 * ps
-        if (tw < 12.0) {
-          continue
-        }
-        const halfTiles: f64 = (vw * 0.5) / tw
-        const uWorld: f64 = (sideMe / tileWorld) - halfTiles
-        const firstCol: i32 = toI32(Math.floor(uWorld))
-        const uShift: f64 = uWorld - Math.floor(uWorld)
-        const startX: f64 = -uShift * tw
-        const vFar: f64 = (((fwdMe + fwd0) / tileWorld) % 1.0 + 1.0) % 1.0
-        const vNear: f64 = (((fwdMe + fwd1) / tileWorld) % 1.0 + 1.0) % 1.0
-        const tyFar: f64 = 256.5 + vFar * 255.0
-        const tyNear: f64 = 256.5 + vNear * 255.0
-        const bh: f64 = y1 - y0 + 0.6
-
-        const bwx: f64 = this.myVX + this.camFwdX * fwdM
-        const bwy: f64 = this.myVY + this.camFwdY * fwdM
-        const fw0: f64 = biomeWeight(bwx, bwy, 0)
-        const fw1: f64 = biomeWeight(bwx, bwy, 1)
-        const fw2: f64 = biomeWeight(bwx, bwy, 2)
-        const bDom: i32 = fw1 >= fw0 && fw1 >= fw2 ? 1 : fw2 >= fw0 && fw2 >= fw1 ? 2 : 0
-
-        for (let pass: i32 = 0; pass < 3; pass++) {
-          const bm: i32 = pass === 0 ? bDom : pass === 1 ? (bDom + 1) % 3 : (bDom + 2) % 3
-          const bw: f64 = bm === 0 ? fw0 : bm === 1 ? fw1 : fw2
-          if (pass > 0 && bw <= 0.04) {
-            continue
-          }
-          const a: f64 = pass === 0 ? 1.0 : bw
-          const ftx0: f64 = 0.5 + toF64(bm) * 256.0
-          const ftx1: f64 = ftx0 + 255.0
-          // Mirror alternating columns (edge R meets edge R -> 100% seamless AND breaks up repeating silhouettes!)
-          if (vFar >= vNear) {
-            let fx: f64 = startX
-            let col: i32 = firstCol
-            while (fx < vw + tw) {
-              const uA: f64 = (col & 1) === 0 ? ftx0 : ftx1
-              const uB: f64 = (col & 1) === 0 ? ftx1 : ftx0
-              this.dr.worldQuadF(uA, tyFar, uB, tyNear, fx, y0, tw + 0.5, bh, 0xffffff, a)
-              fx = fx + tw
-              col = col + 1
-            }
-          } else {
-            const spanV: f64 = (1.0 - vNear) + vFar
-            const frac: f64 = spanV > 0.0001 ? vFar / spanV : 0.5
-            const yMid: f64 = y0 + (y1 - y0) * frac
-            let fx: f64 = startX
-            let col: i32 = firstCol
-            while (fx < vw + tw) {
-              const uA: f64 = (col & 1) === 0 ? ftx0 : ftx1
-              const uB: f64 = (col & 1) === 0 ? ftx1 : ftx0
-              this.dr.worldQuadF(uA, tyFar, uB, 256.5, fx, y0, tw + 0.5, yMid - y0 + 0.5, 0xffffff, a)
-              this.dr.worldQuadF(uA, 256.5 + 255.0, uB, tyNear, fx, yMid, tw + 0.5, y1 - yMid + 0.6, 0xffffff, a)
-              fx = fx + tw
-              col = col + 1
-            }
-          }
-        }
-      }
-      // Subtle atmospheric cavern depth vignette along the top edge (replaces hard skybox cut!)
-      this.dr.rect(0.0, 0.0, vw, 44.0, 0x090608, 120)
-      this.dr.rect(0.0, 44.0, vw, 96.0, 0x090608, 55)
-    }
-
-    // 2.5. Sculpted WoW-Style Raid Boss Arena Platform (concentric carved stone sanctum, radial conduits & boss dais!)
-    const hasArena: boolean = this.bossId !== toU32(0) || this.hasRumble
-    const arenaX: f64 = this.hasRumble ? this.rumbleX : this.bossX
-    const arenaY: f64 = this.hasRumble ? this.rumbleY : this.bossY
-    const arenaBiome: i32 = hasArena ? biomeAt(arenaX, arenaY) : domB
-    const pulse: f64 = 0.74 + 0.26 * Math.sin(this.nowTime / 420.0)
-    if (hasArena) {
-      const aDist: f64 = this.projDepth(arenaX, arenaY)
-      if (aDist > -340.0 && aDist < 1900.0) {
-        const rimCol: i32 = arenaBiome === 1 ? 0x62806e : arenaBiome === 2 ? 0x5c4a82 : 0x5c4842
-        const runeCol: i32 = arenaBiome === 1 ? 0x4dff99 : arenaBiome === 2 ? 0xb45cff : 0xff6a1a
-        const daisCol: i32 = arenaBiome === 1 ? 0x22382c : arenaBiome === 2 ? 0x22183a : 0x261a1e
-        // Subtle grounded boss combat perimeter + warm boss uplighting (lets the painted rocky terrain shine!)
-        this.drawIsoRingA(arenaX, arenaY, 300.0, runeCol, 1.8, 0.28 + 0.12 * pulse)
-        this.drawIsoRingA(arenaX, arenaY, 304.0, rimCol, 1.2, 0.22)
-        // Central Boss Summoning Dais
-        this.drawIsoFill(arenaX, arenaY, 76.0, daisCol, 95)
-        this.drawIsoRingA(arenaX, arenaY, 74.0, runeCol, 1.8, 0.42 + 0.2 * pulse)
-        if (hasW && aDist > 90.0) {
-          const aps: f64 = this.projScale(aDist)
-          const acx: f64 = this.isoX(arenaX, arenaY)
-          const acy: f64 = this.isoY(arenaX, arenaY)
-          const dw: f64 = 185.0 * aps
-          const dh: f64 = dw * 0.55
-          const dtx: i32 = arenaBiome === 1 ? 512 : 0
-          const dty: i32 = arenaBiome === 2 ? 640 : 512
-          this.dr.glowEllipse(acx, acy, dw * 0.9, dh * 0.75, runeCol, 0.32 * pulse)
-          this.dr.worldQuad(dtx, dty, 128, 128, acx, acy, dw, dh, 0.5, 0.5, 0.0, 0xffffff, 0.72)
-        }
-      }
-    }
-
-    // 3. Structured Raid Arena Colonnade + Clustered Biome Landmarks (zero random clutter inside boss arena!)
-    const tile: f64 = 110.0
-    const cxWorld: f64 = this.myVX + this.camFwdX * 290.0
-    const cyWorld: f64 = this.myVY + this.camFwdY * 290.0
-    const gx0: i32 = toI32(Math.floor(cxWorld / tile))
-    const gy0: i32 = toI32(Math.floor(cyWorld / tile))
-    const span: i32 = 7
-    let propN: i32 = 0
-
-    // 12 monumental pillars & burning braziers ringing the boss raid sanctum (R = 318u)
-    if (hasArena) {
-      for (let k: i32 = 0; k < 12; k++) {
-        if (propN >= MAX_PROPS) {
-          break
-        }
-        const ang: f64 = toF64(k) * 0.52359878
-        const pxW: f64 = arenaX + Math.cos(ang) * 318.0
-        const pyW: f64 = arenaY + Math.sin(ang) * 318.0
-        const pd: f64 = this.projDepth(pxW, pyW)
-        if (pd < 110.0 || pd > 1600.0) {
-          continue
-        }
-        const pcx: f64 = this.isoX(pxW, pyW)
-        const pcy: f64 = this.isoY(pxW, pyW)
-        if (pcx < -160.0 || pcx > vw + 160.0 || pcy < -40.0 || pcy > vh + 120.0) {
-          continue
-        }
-        const pps: f64 = this.projScale(pd)
-        const pfade: f64 = fmax(0.0, 1.0 - fmax(0.0, pd - 240.0) / 1350.0)
-        propDepth[propN] = pd
-        propX[propN] = pcx
-        propY[propN] = pcy
-        propScale[propN] = pps * ((k & 1) === 0 ? 2.1 : 1.75)
-        propFade[propN] = pfade
-        propKind[propN] = (k & 1) === 0 ? 2 : 3
-        propBiome[propN] = arenaBiome
-        propN = propN + 1
-      }
-    }
-
-    for (let gx: i32 = gx0 - span; gx <= gx0 + span; gx++) {
-      for (let gy: i32 = gy0 - span; gy <= gy0 + span; gy++) {
-        const jx: f64 = (tileHash(gx * 13 + 7, gy * 17 + 3) - 0.5) * 48.0
-        const jy: f64 = (tileHash(gy * 19 + 5, gx * 11 + 9) - 0.5) * 48.0
-        const wx: f64 = (toF64(gx) + 0.5) * tile + jx
-        const wy: f64 = (toF64(gy) + 0.5) * tile + jy
-        if (wx < 20.0 || wx >= 9980.0 || wy < 20.0 || wy >= 9980.0) {
-          continue
-        }
-        // Keep the entire Boss Raid Arena clean & monumental (framed by the 12-pillar colonnade!)
-        if (hasArena) {
-          const adx: f64 = wx - arenaX
-          const ady: f64 = wy - arenaY
-          if (adx * adx + ady * ady < 360.0 * 360.0) {
-            continue
-          }
-        }
-        const d: f64 = this.projDepth(wx, wy)
-        if (d < 110.0 || d > 1500.0) {
-          continue
-        }
-        const cx: f64 = this.isoX(wx, wy)
-        const cy: f64 = this.isoY(wx, wy)
-        if (cx < -140.0 || cx > vw + 140.0 || cy < -40.0 || cy > vh + 110.0) {
-          continue
-        }
-        const ps: f64 = this.projScale(d)
-        const fade: f64 = fmax(0.0, 1.0 - fmax(0.0, d - 240.0) / 1250.0)
-        const h: f64 = tileHash(gx, gy)
-        // Organic macro-clustering so props form groves/ruins separated by open vistas
-        const cluster: f64 = 0.5 + 0.5 * Math.sin(toF64(gx) * 0.42 + Math.cos(toF64(gy) * 0.38) * 1.4)
-        // Dithered biome pick at borders so props intermix naturally across zone lines
-        const pick: f64 = tileHash(gx * 5 + 11, gy * 7 + 13)
-        const tw0: f64 = biomeWeight(wx, wy, 0)
-        const tw1: f64 = biomeWeight(wx, wy, 1)
-        const tb: i32 = pick < tw0 ? 0 : pick < tw0 + tw1 ? 1 : 2
-
-        if (h < 0.16 && cluster > 0.35) {
-          // Flat ground feature (prop 0 for each biome: lava crater / wildflowers / arcane rift)
-          if (hasW) {
-            const fw: f64 = (72.0 + h * 140.0) * ps
-            const fh: f64 = fw * 0.62
-            if (tb === 0) {
-              this.dr.glowEllipse(cx, cy, fw * 0.52, fh * 0.42, 0xff4500, 0.28 * fade * pulse)
-            } else if (tb === 2) {
-              this.dr.glowEllipse(cx, cy, fw * 0.52, fh * 0.42, 0x9b4dff, 0.26 * fade * pulse)
-            }
-            const tx: i32 = tb === 1 ? 512 : 0
-            const ty: i32 = tb === 2 ? 640 : 512
-            const ga: f64 = tb === 1 ? 0.92 * fade : (0.82 + 0.18 * pulse) * fade
-            this.dr.worldQuad(tx, ty, 128, 128, cx, cy, fw, fh, 0.5, 0.5, 0.0, 0xffffff, ga)
-          } else {
-            const fw: f64 = (66.0 + h * 110.0) * ps
-            this.dr.sprite(SPR_LAVA_X, SPR_LAVA_Y, 96, 48, cx, cy, fw, fw * 0.34, 0.5, 0.5, 0.0, 0xffffff, fade)
-          }
-        } else if (h > 0.84 - cluster * 0.14 && propN < MAX_PROPS) {
-          propDepth[propN] = d
-          propX[propN] = cx
-          propY[propN] = cy
-          propScale[propN] = ps * (1.45 + (h - 0.7) * 2.8)
-          propFade[propN] = fade
-          propKind[propN] = h > 0.93 ? 3 : h > 0.85 ? 2 : 1
-          propBiome[propN] = tb
-          propN = propN + 1
-        }
-      }
-    }
-
-    // Insertion-sort upright props farthest -> nearest
-    for (let i: i32 = 1; i < propN; i++) {
-      const kd: f64 = propDepth[i]
-      const kx: f64 = propX[i]
-      const ky: f64 = propY[i]
-      const ks: f64 = propScale[i]
-      const kf: f64 = propFade[i]
-      const kk: i32 = propKind[i]
-      const kb: i32 = propBiome[i]
-      let j: i32 = i - 1
-      while (j >= 0 && propDepth[j] < kd) {
-        propDepth[j + 1] = propDepth[j]
-        propX[j + 1] = propX[j]
-        propY[j + 1] = propY[j]
-        propScale[j + 1] = propScale[j]
-        propFade[j + 1] = propFade[j]
-        propKind[j + 1] = propKind[j]
-        propBiome[j + 1] = propBiome[j]
-        j = j - 1
-      }
-      propDepth[j + 1] = kd
-      propX[j + 1] = kx
-      propY[j + 1] = ky
-      propScale[j + 1] = ks
-      propFade[j + 1] = kf
-      propKind[j + 1] = kk
-      propBiome[j + 1] = kb
-    }
-
-    for (let i: i32 = 0; i < propN; i++) {
-      const cx: f64 = propX[i]
-      const cy: f64 = propY[i]
-      const ps: f64 = propScale[i]
-      const fade: f64 = propFade[i]
-      const kind: i32 = propKind[i]
-      const tb: i32 = propBiome[i]
-      const baseSz: f64 = kind === 3 && tb >= 1 ? 82.0 : 66.0
-      const pw: f64 = baseSz * ps
-      this.dr.ellipse(cx, cy + 2.0 * ps, pw * 0.4, pw * 0.13, 0x050308, 0.65 * fade)
-      if (hasW) {
-        if (tb === 0 && kind === 3) {
-          this.dr.glow(cx, cy - pw * 0.35, pw * 0.5, 0xff6a14, 0.24 * fade * pulse)
-        } else if (tb === 2 && kind === 1) {
-          this.dr.glow(cx, cy - pw * 0.35, pw * 0.5, 0x9b4dff, 0.24 * fade * pulse)
-        }
-        const tx: i32 = (tb === 1 ? 512 : 0) + kind * 128
-        const ty: i32 = tb === 2 ? 640 : 512
-        this.dr.worldQuad(tx, ty, 128, 128, cx, cy + 4.0 * ps, pw, pw, 0.5, 0.94, 0.0, 0xffffff, fade)
-      } else {
-        this.dr.sprite(SPR_ROCK_X, SPR_ROCK_Y, 64, 64, cx, cy, pw * 0.6, pw * 0.6, 0.5, 0.88, 0.0, 0xffffff, fade)
-      }
     }
   }
 
@@ -1938,11 +1789,6 @@ class GameState {
       const age: f64 = ft - toF64(this.waveStart)
       const wr: f64 = age * this.waveSpeed
       if (age >= 0.0 && wr <= 270.0) {
-        const wa: f64 = wr > 210.0 ? fmax(0.0, (270.0 - wr) / 60.0) : 1.0
-        if (!(this.w3d.ready && gfxPassesReady())) {
-          this.drawIsoRingA(this.waveX, this.waveY, wr, 0x38e8ff, 4.5, 0.9 * wa)
-          this.drawIsoRingA(this.waveX, this.waveY, wr > 4.0 ? wr - 4.0 : 1.0, 0xffcf5a, 2.0, 0.85 * wa)
-        }
         const exW: f64 = this.myVX - this.waveX
         const eyW: f64 = this.myVY - this.waveY
         const myDist: f64 = Math.sqrt(exW * exW + eyW * eyW)
@@ -1964,6 +1810,34 @@ class GameState {
     if (this.nowTime < this.dodgeUntil) {
       const da: f64 = fmin(1.0, (this.dodgeUntil - this.nowTime) / 300.0)
       this.dr.textCenterA(this.isoX(this.myVX, this.myVY), this.isoY(this.myVX, this.myVY) - 72.0 - (1.0 - da) * 14.0, 1.8, "DODGED!", 0x4dff88, da)
+    }
+
+    // Subtle Max-Range indicator lives on the HUD (RNG X/300M + red skill tint) — zero distracting floor rings!
+
+    // Persistent Player AoE Ground Zones (Skill 2 AoE Burst & Skill 4 Class Ultimate)
+    for (let i: i32 = 0; i < MAX_AOE; i++) {
+      if (aoeActive[i] === 0) {
+        continue
+      }
+      const p: f64 = fmin(1.0, aoeAge[i] / aoeLife[i])
+      const fade: f64 = p < 0.7 ? 1.0 : fmax(0.0, (1.0 - p) / 0.3)
+      const pulse: f64 = 0.75 + 0.25 * Math.sin(aoeAge[i] * 18.0)
+      const r: f64 = aoeR[i] * (0.82 + 0.18 * fmin(1.0, p * 4.0))
+      const col: i32 = aoeCol[i]
+      this.drawIsoFill(aoeX[i], aoeY[i], r, col, toI32(58.0 * fade * pulse))
+      this.drawIsoRingA(aoeX[i], aoeY[i], r, col, 3.0, 0.92 * fade)
+      this.drawIsoRingA(aoeX[i], aoeY[i], r * 0.62, 0xffffff, 1.6, 0.55 * fade * pulse)
+    }
+
+    // Hero Cast-Time Ground Charging Circle while casting Skill 2 or Ultimate 4
+    if (this.joined && this.castSlot !== 0 && this.castDurMs > 0.0) {
+      const cp: f64 = fmax(0.0, fmin(1.0, (this.nowTime - this.castStartMs) / this.castDurMs))
+      const cCol: i32 = this.castSlot === 4 ? 0xffcf5a : classColor(this.myCls)
+      const baseR: f64 = this.castSlot === 4 ? 54.0 : 38.0
+      const cRad: f64 = baseR * (1.25 - 0.55 * cp)
+      this.drawIsoFill(this.myVX, this.myVY, cRad, cCol, toI32(40.0 + 45.0 * cp))
+      this.drawIsoRingA(this.myVX, this.myVY, cRad, cCol, 2.8, 0.85)
+      this.drawIsoRingA(this.myVX, this.myVY, cRad * (1.0 - cp * 0.5), 0xffffff, 1.5, 0.65)
     }
   }
 
@@ -2002,113 +1876,39 @@ class GameState {
     const swSin: f64 = sw > 0.0 ? Math.sin(sw * 3.14159) : 0.0
     const fxCol: i32 = act === 3 ? 0xff4dff : act === 2 ? 0xffcf5a : cls === 1 ? 0xb48eff : cls === 2 ? 0x4dff88 : cls === 3 ? 0xffbb33 : 0xff5a5a
 
-    // Walk cycle bounce, stride, and lean
+    // Walk cycle bounce for overhead nameplate/VFX alignment
     const runAmt: f64 = jumping ? 0.0 : fmin(1.0, speed / 75.0)
-    const stride: f64 = Math.sin(walk) * runAmt
     const bounce: f64 = Math.abs(Math.sin(walk)) * 2.4 * runAmt * s * 0.55
     const idleBob: f64 = (1.0 - runAmt) * Math.sin(this.nowTime / 340.0 + wx * 0.05) * 0.6 * s
     const by: f64 = sy - bounce - idleBob - jumpZ
-    const swingLean: f64 = swing > 0.0 ? Math.sin(swing * 3.14159) * 3.2 * s : 0.0
-    const lean: f64 = swingLean * face + runAmt * 1.1 * s * face
 
-    // Grounded 3D directional cast shadow + tight contact AO shadow (shrinks while airborne!)
+    // Clean grounded 3D directional shadow only (ZERO ground rings or idle glow bubbles!)
     const shScale: f64 = fmax(0.42, 1.0 - fmin(0.25, bounce * 0.02) - jumpArc * 0.45)
-    this.drawCastShadow(wx, wy, 10.5 * s * shScale, 28.0 * shScale, 0.85)
-    if (isSelf && this.buffStacks > 0 && this.buffUntil > this.tick) {
-      const bp: f64 = 0.72 + 0.28 * Math.sin(this.nowTime / 180.0)
-      const br: f64 = (15.0 + toF64(this.buffStacks) * 2.5) * s
-      const bcol: i32 = this.buffStacks >= 5 ? 0xff4dff : 0xffcf5a
-      this.dr.glowEllipse(sx, sy, br, br * 0.4, bcol, (0.32 + toF64(this.buffStacks) * 0.07) * bp)
-      this.dr.ring(sx, sy, br * 0.9, br * 0.36, 0xfff0a0, 0.75 * bp)
-    }
-    if (cls === 1) {
-      const mp: f64 = 0.68 + 0.32 * Math.sin(this.nowTime / 240.0 + wx)
-      this.dr.glowEllipse(sx, sy, (14.0 + swSin * 5.0) * s, (5.5 + swSin * 2.0) * s, 0x9b4dff, (0.38 + swSin * 0.32) * mp)
-      this.dr.ring(sx, sy, (12.5 + swSin * 3.0) * s, (4.8 + swSin * 1.2) * s, 0xe0aaff, 0.72 * mp)
-    } else if (isSelf) {
-      const pulse: f64 = 0.5 + 0.5 * Math.sin(this.nowTime / 220.0)
-      this.dr.glowEllipse(sx, sy, 14.0 * s, 5.6 * s, 0xffcf5a, 0.28)
-      this.dr.ring(sx, sy, (11.5 + pulse * 1.2) * s, (4.6 + pulse * 0.5) * s, 0x4dff88, 0.65 + pulse * 0.2)
-    }
+    this.drawCastShadow(wx, wy, 7.5 * s * shScale, 18.0 * shScale, 0.72)
 
-    // Nano Banana 128x128 3/4 rear-facing hero sprite with full procedural animation:
-    // idle breathing, snappy run-cycle squash/stretch + stride rock, horizontal flip, and 3-stage attack lunge!
-    const breath: f64 = Math.sin(this.nowTime / 340.0 + wx * 0.05) * (1.0 - runAmt)
-    const stepLift: f64 = Math.abs(Math.sin(walk)) * runAmt
-    let animSqX: f64 = 1.0 - breath * 0.025 + (1.0 - stepLift) * 0.05 * runAmt - stepLift * 0.04 * runAmt
-    let animSqY: f64 = 1.0 + breath * 0.035 + stepLift * 0.09 * runAmt - (1.0 - stepLift) * 0.04 * runAmt
+    // Full 3D Sculpted Heroes are always rendered in world3d.ts (zero 2D fallback!).
     let atkLungeX: f64 = 0.0
     let atkLungeY: f64 = 0.0
-    let atkRot: f64 = 0.0
-    if (sw > 0.02) {
-      if (sw > 0.78) {
-        // Stage 1: Anticipation coil (pull back & squash)
-        const k: f64 = (1.0 - sw) / 0.22
-        atkLungeX = -3.0 * k * s * face
-        atkRot = -0.2 * k * face
-        animSqX = animSqX + 0.09 * k
-        animSqY = animSqY - 0.08 * k
-      } else if (sw > 0.32) {
-        // Stage 2: Explosive forward strike lunge & stretch
-        const k: f64 = Math.sin(((sw - 0.32) / 0.46) * 3.14159)
-        atkLungeX = 8.5 * k * s * face
-        atkLungeY = -4.5 * k * s
-        atkRot = 0.26 * k * face
-        animSqX = animSqX - 0.05 * k
-        animSqY = animSqY + 0.11 * k
-      } else {
-        // Stage 3: Elastic follow-through settle
-        const k: f64 = sw / 0.32
-        atkLungeX = 2.0 * k * s * face
-        atkRot = 0.08 * k * face
-      }
-    }
-    const tilt: f64 = stride * 0.11 * face + atkRot
-    const fogK: f64 = isSelf ? 0.0 : this.fogFactor(depth)
-    let sprTint: i32 = sw > 0.15 ? rasterMix(0xffffff, fxCol, swSin * 0.3) : 0xffffff
-    if (fogK > 0.02) {
-      sprTint = rasterMix(sprTint, this.fogColorAt(wx, wy), fogK)
-    }
-    const flipX: boolean = face < 0.0
-    if (this.dr.hasSprites()) {
-      const baseSz: f64 = isSelf ? 58.0 : 48.0
-      const sprW: f64 = baseSz * s * animSqX
-      const sprH: f64 = baseSz * s * animSqY
-      this.dr.spriteFlip(cls * 128, 128, 128, 128, sx + lean * 0.3 + atkLungeX, by + 3.0 * s + atkLungeY, sprW, sprH, 0.5, 0.94, tilt, flipX, sprTint, 1.0)
-    } else {
-      const baseW: f64 = isSelf ? 34.0 : 28.0
-      const sprW: f64 = baseW * s * animSqX
-      const sprH: f64 = baseW * (64.0 / 48.0) * s * animSqY
-      this.dr.spriteFlip(SPR_CLASS_X + cls * 48, SPR_CLASS_Y, 48, 64, sx + lean * 0.3 + atkLungeX, by + 2.0 * s + atkLungeY, sprW, sprH, 0.5, 0.94, tilt, flipX, sprTint, 1.0)
+    if (sw > 0.32 && sw <= 0.78) {
+      const k: f64 = Math.sin(((sw - 0.32) / 0.46) * 3.14159)
+      atkLungeX = 8.5 * k * s * face
+      atkLungeY = -4.5 * k * s
     }
 
     // Dynamic class attack & aura VFX over the animated hero sprite
     if (cls === 1) {
-      // Mage: swirling purple arcane vortex on cast + staff orb glow
-      const ox: f64 = sx + face * 11.0 * s + atkLungeX * 0.5
-      const oy: f64 = by - 36.0 * s + atkLungeY
-      this.dr.glow(ox, oy, (6.0 + swSin * 11.0) * s, sw > 0.0 ? fxCol : 0xb48eff, 0.78)
       if (sw > 0.05) {
-        this.dr.vortex(sx + face * 16.0 * s, by - 34.0 * s, (15.0 + swSin * 9.0) * s, this.nowTime / 150.0, 0xc864ff, 0.9 * sw)
+        this.dr.vortex(sx + face * 12.0 * s, by - 22.0 * s, (11.0 + swSin * 6.0) * s, this.nowTime / 150.0, 0xc864ff, 0.85 * sw)
       }
     } else if (cls === 2) {
-      // Ranger: glowing emerald arrow charge + twin streaks on shot
       if (sw > 0.05) {
-        const bx: f64 = sx + face * 12.0 * s + atkLungeX * 0.5
-        const byBow: f64 = by - 24.0 * s
-        this.dr.lineA(bx, byBow, bx + face * 18.0 * s, byBow - 3.0 * s, 0x4dff88, 2.6 * s, 0.95 * sw)
-        this.dr.lineA(bx, byBow + 3.0 * s, bx + face * 15.0 * s, byBow + 1.0 * s, 0xa8ffbe, 1.6 * s, 0.85 * sw)
-        this.dr.glow(bx + face * 14.0 * s, byBow - 2.0 * s, 9.0 * s, 0x4dff88, 0.8 * sw)
+        const bx: f64 = sx + face * 10.0 * s + atkLungeX * 0.5
+        const byBow: f64 = by - 18.0 * s
+        this.dr.lineA(bx, byBow, bx + face * 15.0 * s, byBow - 2.0 * s, 0x4dff88, 2.2 * s, 0.9 * sw)
       }
     } else if (cls === 3) {
-      // Cleric / Sun-Paladin: translucent golden hexagonal honeycomb shield dome + sun shockwave on smite!
-      const domeA: f64 = sw > 0.05 ? 0.92 * sw : 0.34 + 0.12 * Math.sin(this.nowTime / 360.0 + wx)
-      const domeBase: f64 = sw > 0.05 ? 29.0 + swSin * 7.0 : 24.0
-      const domeR: f64 = domeBase * s
-      this.dr.glow(sx, by - 22.0 * s, domeR * 1.15, 0xff9911, domeA * 0.42)
-      this.dr.dome(sx, by - 22.0 * s, domeR, 0xffc844, domeA)
       if (sw > 0.05) {
-        this.dr.ring(sx, sy, (16.0 + (1.0 - sw) * 18.0) * s, (6.5 + (1.0 - sw) * 7.0) * s, 0xffe070, 0.8 * sw)
+        this.dr.ring(sx, sy, (11.0 + (1.0 - sw) * 14.0) * s, (4.5 + (1.0 - sw) * 5.5) * s, 0xffe070, 0.75 * sw)
       }
     } else {
       // Warrior: wide multi-layer blazing crimson/gold cleave crescent on swing
@@ -2139,10 +1939,10 @@ class GameState {
       this.dr.rect(bx, byBar, bx + bw * toF64(q + 1) / 4.0, byBar + 3.0, q === 0 ? 0xe0452b : 0xffb347, RASTER_SOLID)
     }
     if (isSelf) {
-      this.dr.textCenter(sx, by - 50.0 * s, 1, this.myName, 0xffffff)
+      this.dr.textCenter(sx, by - 34.0 * s, 1, this.myName, 0xffffff)
       if (this.nowTime < this.myCastUntil && this.myCastText.length > 0) {
         const ca: f64 = fmin(1.0, (this.myCastUntil - this.nowTime) / 220.0)
-        this.dr.textCenterA(sx, by - 60.0 * s - (1.0 - ca) * 8.0, 1.0, this.myCastText, fxCol, ca)
+        this.dr.textCenterA(sx, by - 44.0 * s - (1.0 - ca) * 8.0, 1.0, this.myCastText, fxCol, ca)
       }
     }
   }
@@ -2540,8 +2340,37 @@ class GameState {
     this.dr.lineA(pmx, pmy, pmx + this.camFwdX * 10.0, pmy + this.camFwdY * 10.0, 0x4dff88, 1.5, 0.85)
     this.dr.disc(pmx, pmy, 2.5, 0xffcf5a, 1.0)
 
-    // 3. Bottom-Center Forged 4-Skill Action Bar + Spacebar Jump + HP + Slayer Buff Badge
-    if (this.buffStacks > 0 && this.buffUntil > this.tick) {
+    // 3. Bottom-Center Forged 4-Skill Action Bar + Cast Bar + Error Toast + Range + HP + Slayer Buff
+    const hasLiveBossHud: boolean = this.bossId !== toU32(0) && this.bossAlive
+    const hudBossDist: f64 = hasLiveBossHud ? this.bossDist() : 0.0
+
+    // WoW-style Red Error Toast (out of range, cooldown, interrupted, dead)
+    if (this.nowTime < this.errUntil && this.errText.length > 0) {
+      const ea: f64 = fmin(1.0, (this.errUntil - this.nowTime) / 350.0)
+      this.dr.textCenterA(toF64(this.vw) * 0.5 + 1.0, toF64(this.vh - 125), 1.35, this.errText, 0x09070d, ea * 0.9)
+      this.dr.textCenterA(toF64(this.vw) * 0.5, toF64(this.vh - 126), 1.35, this.errText, 0xff4d5e, ea)
+    }
+
+    // WoW-style Cast Bar (above action bar when casting Skill 2 or Ultimate 4)
+    if (this.castSlot !== 0 && this.castDurMs > 0.0) {
+      const cp: f64 = fmax(0.0, fmin(1.0, (this.nowTime - this.castStartMs) / this.castDurMs))
+      const cbW: i32 = 240
+      const cbX: i32 = this.vw / 2 - cbW / 2
+      const cbY: i32 = this.vh - 104
+      const cCol: i32 = this.castSlot === 4 ? 0xffcf5a : classColor(this.myCls)
+      const remT: i32 = toI32(Math.ceil(fmax(0.0, this.castDurMs - (this.nowTime - this.castStartMs)) / 100.0))
+      this.dr.rectI(cbX - 3, cbY - 3, cbX + cbW + 3, cbY + 19, 0x09070d, 240)
+      this.dr.rectI(cbX - 1, cbY - 1, cbX + cbW + 1, cbY + 17, cCol, 210)
+      this.dr.rectI(cbX, cbY, cbX + cbW, cbY + 16, 0x161022, 245)
+      const fillC: i32 = toI32(toF64(cbW) * cp)
+      this.dr.rectI(cbX, cbY, cbX + fillC, cbY + 16, cCol, 225)
+      if (fillC > 2) {
+        this.dr.rectI(cbX + fillC - 2, cbY, cbX + fillC + 1, cbY + 16, 0xffffff, 240)
+      }
+      this.dr.textI(cbX + 6, cbY + 4, 1, this.castName, 0xffffff)
+      const remStr: string = `${remT / 10}.${remT % 10}S`
+      this.dr.textI(cbX + cbW - 6 - this.dr.textWidth(remStr, 1), cbY + 4, 1, remStr, 0xffffff)
+    } else if (this.buffStacks > 0 && this.buffUntil > this.tick) {
       const remS: i32 = (this.buffUntil - this.tick) / 20
       const mins: i32 = remS / 60
       const secs: i32 = remS % 60
@@ -2563,24 +2392,32 @@ class GameState {
     this.dr.rectI(abX - 2, abY - 2, abX + abW + 2, this.vh - 8, 0x4a4259, 225)
     this.dr.rectI(abX, abY, abX + abW, this.vh - 10, 0x14101a, 245)
 
-    // 4 Forged Class Skill Slots [1] [2] [3] [4] on the left
+    // 4 Forged Class Skill Slots [1] [2] [3] [4] with cast glow, flash confirm, out-of-range tint & CD timer!
     const clsCol: i32 = classColor(this.myCls)
     for (let sl: i32 = 1; sl <= 4; sl++) {
       const cdMax: f64 = sl === 1 ? 1000.0 : sl === 2 ? 4000.0 : sl === 3 ? 5000.0 : 10000.0
       const lastT: f64 = sl === 1 ? this.lastUseMs : sl === 2 ? this.lastSkill2Ms : sl === 3 ? this.lastSkill3Ms : this.lastSkill4Ms
+      const remMs: f64 = fmax(0.0, cdMax - (this.nowTime - lastT))
       const frac: f64 = fmin(1.0, (this.nowTime - lastT) / cdMax)
       const sxSlot: i32 = abX + 6 + (sl - 1) * 38
       const sySlot: i32 = abY + 7
-      const borderCol: i32 = frac >= 1.0 ? (sl === 4 ? 0xffcf5a : sl === 3 ? 0x38e8ff : clsCol) : 0x3b3545
+      const slotMaxR: f64 = sl === 1 ? REACH + 10.0 : sl === 3 ? 99999.0 : REACH * 1.15
+      const outOfRange: boolean = hasLiveBossHud && sl !== 3 && hudBossDist > slotMaxR
+      const flashing: boolean = this.slotFlash === sl && this.nowTime < this.slotFlashUntil
+      const castingThis: boolean = this.castSlot === sl
+      const borderCol: i32 = flashing ? 0xffffff : castingThis ? 0xffcf5a : outOfRange ? 0xc92a38 : frac >= 1.0 ? (sl === 4 ? 0xffcf5a : sl === 3 ? 0x38e8ff : clsCol) : 0x3b3545
       this.dr.rectI(sxSlot - 2, sySlot - 2, sxSlot + 32, sySlot + 34, borderCol, RASTER_SOLID)
-      this.dr.rectI(sxSlot, sySlot, sxSlot + 30, sySlot + 32, 0x120e1a, RASTER_SOLID)
+      this.dr.rectI(sxSlot, sySlot, sxSlot + 30, sySlot + 32, flashing ? 0x3a2e4d : 0x120e1a, RASTER_SOLID)
       const icIdx: i32 = (this.myCls + sl - 1) & 3
-      this.dr.sprite(SPR_ICON_X + icIdx * 32, SPR_ICON_Y, 32, 32, toF64(sxSlot + 1), toF64(sySlot + 1), 28.0, 28.0, 0.0, 0.0, 0.0, sl === 4 ? 0xffe080 : sl === 3 ? 0x90f4ff : 0xffffff, frac >= 1.0 ? 1.0 : 0.4)
+      const icTint: i32 = outOfRange ? 0xff6666 : sl === 4 ? 0xffe080 : sl === 3 ? 0x90f4ff : 0xffffff
+      this.dr.sprite(SPR_ICON_X + icIdx * 32, SPR_ICON_Y, 32, 32, toF64(sxSlot + 1), toF64(sySlot + 1), 28.0, 28.0, 0.0, 0.0, 0.0, icTint, frac >= 1.0 ? (outOfRange ? 0.55 : 1.0) : 0.35)
       if (frac < 1.0) {
         const covH: i32 = toI32(32.0 * (1.0 - frac))
         this.dr.rectI(sxSlot, sySlot, sxSlot + 30, sySlot + covH, 0x05030a, 185)
+        const cdSec: i32 = toI32(Math.ceil(remMs / 1000.0))
+        this.dr.textCenterI(sxSlot + 15, sySlot + 12, 1, `${cdSec}`, 0xffcf5a)
       }
-      this.dr.textI(sxSlot + 2, sySlot + 2, 1, `${sl}`, 0xffffff)
+      this.dr.textI(sxSlot + 2, sySlot + 2, 1, `${sl}`, outOfRange ? 0xff4d5e : 0xffffff)
     }
 
     // HP Bar + [SPACE] Jump indicator
@@ -2596,13 +2433,29 @@ class GameState {
     const jmpFrac: f64 = fmin(1.0, (this.nowTime - this.lastJumpMs) / 800.0)
     const jmpX: i32 = hpX + hpW + 8
     const jmpW: i32 = abX + abW - jmpX - 6
-    this.dr.rectI(jmpX - 1, hpY - 1, jmpX + jmpW + 1, hpY + 13, 0x08060c, RASTER_SOLID)
-    this.dr.rectI(jmpX, hpY, jmpX + jmpW, hpY + 12, 0x162230, RASTER_SOLID)
-    this.dr.rectI(jmpX, hpY, jmpX + toI32(toF64(jmpW) * jmpFrac), hpY + 12, jmpFrac >= 1.0 ? 0x29b6d8 : 0x2c4b5c, RASTER_SOLID)
-    this.dr.textCenterI(jmpX + jmpW / 2, hpY + 2, 1, "[SPACE] JUMP", 0xffffff)
+    const halfJ: i32 = (jmpW - 4) / 2
+    this.dr.rectI(jmpX - 1, hpY - 1, jmpX + halfJ + 1, hpY + 13, 0x08060c, RASTER_SOLID)
+    this.dr.rectI(jmpX, hpY, jmpX + halfJ, hpY + 12, 0x162230, RASTER_SOLID)
+    this.dr.rectI(jmpX, hpY, jmpX + toI32(toF64(halfJ) * jmpFrac), hpY + 12, jmpFrac >= 1.0 ? 0x29b6d8 : 0x2c4b5c, RASTER_SOLID)
+    this.dr.textCenterI(jmpX + halfJ / 2, hpY + 2, 1, "JUMP", 0xffffff)
 
-    // Bottom row of action bar: Glory, DMG, Kills, Rush/Chat status
-    this.dr.textI(hpX, abY + 26, 1, `GLORY ${this.myGlory}  DMG ${this.myFightDmg}  KILLS ${this.myKills}`, 0xffcf5a)
+    const sprX: i32 = jmpX + halfJ + 4
+    const sprW: i32 = abX + abW - sprX - 6
+    const stFrac: f64 = fmax(0.0, fmin(1.0, this.myStamina / 100.0))
+    this.dr.rectI(sprX - 1, hpY - 1, sprX + sprW + 1, hpY + 13, 0x08060c, RASTER_SOLID)
+    this.dr.rectI(sprX, hpY, sprX + sprW, hpY + 12, 0x241d12, RASTER_SOLID)
+    this.dr.rectI(sprX, hpY, sprX + toI32(toF64(sprW) * stFrac), hpY + 12, this.mySprinting ? 0x4dff88 : 0xe8a832, RASTER_SOLID)
+    this.dr.textCenterI(sprX + sprW / 2, hpY + 2, 1, "SHIFT", 0xffffff)
+
+    // Bottom row of action bar: Live Range Readout + DMG + Kills + Rush
+    if (hasLiveBossHud) {
+      const inRng: boolean = hudBossDist <= REACH + 10.0
+      const rngStr: string = inRng ? `RNG ${toI32(hudBossDist)}/${toI32(REACH)}M` : `FAR ${toI32(hudBossDist)}/${toI32(REACH)}M`
+      this.dr.textI(hpX, abY + 26, 1, rngStr, inRng ? 0x4dff88 : 0xff4d5e)
+      this.dr.textI(hpX + 94, abY + 26, 1, `DMG ${this.myFightDmg}  K ${this.myKills}`, 0xffcf5a)
+    } else {
+      this.dr.textI(hpX, abY + 26, 1, `GLORY ${this.myGlory}  DMG ${this.myFightDmg}  KILLS ${this.myKills}`, 0xffcf5a)
+    }
     const rushStr: string = this.autoRun ? "[F: RUSH ON]" : "[F: RUSH]"
     this.dr.textI(abX + abW - 6 - this.dr.textWidth(rushStr, 1), abY + 26, 1, rushStr, this.autoRun ? 0x4dff88 : 0x9a93b5)
 
@@ -2692,11 +2545,27 @@ class GameState {
     const f: f64 = 1.0 - Math.exp(-dt * 18.0)
     const prevMyX: f64 = this.myVX
     const prevMyY: f64 = this.myVY
-    // Hades 2-style silky movement: instant client-side velocity + snappy accel/decel + dash burst + smooth spring reconciliation!
+    // Hades 2-style silky movement + Shift Sprint (1.65x speed with stamina bar!)
     if (this.joined) {
-      const targetVX: f64 = this.curDx * 100.0
-      const targetVY: f64 = this.curDy * 100.0
       const moving: boolean = this.curDx !== 0.0 || this.curDy !== 0.0
+      const wantSprint: boolean = CLIENT_UI[10] !== 0 && moving && this.myHp > 0 && this.castSlot === 0
+      if (wantSprint && (this.mySprinting ? this.myStamina > 0.0 : this.myStamina >= 8.0)) {
+        this.mySprinting = true
+        this.myStamina = fmax(0.0, this.myStamina - 22.0 * dt)
+        if (this.myStamina <= 0.0) {
+          this.mySprinting = false
+        }
+      } else {
+        this.mySprinting = false
+        this.myStamina = fmin(100.0, this.myStamina + 16.0 * dt)
+      }
+      if (this.mySprinting !== this.sentSprint) {
+        this.sentSprint = this.mySprinting
+        this.sendSprint(this.mySprinting)
+      }
+      const moveSpd: f64 = this.mySprinting ? 165.0 : 100.0
+      const targetVX: f64 = this.curDx * moveSpd
+      const targetVY: f64 = this.curDy * moveSpd
       const accelRate: f64 = moving ? 28.0 : 24.0
       const af: f64 = 1.0 - Math.exp(-dt * accelRate)
       this.myVelX = this.myVelX + (targetVX - this.myVelX) * af
@@ -2747,12 +2616,61 @@ class GameState {
       }
       this.myDustCd = this.myDustCd - dt
       if (this.myDustCd <= 0.0 && this.myHp > 0 && this.myJumpT <= 0.0) {
-        this.myDustCd = 0.13
-        this.spawnPart(this.myVX + this.nextRand() * 6.0, this.myVY + this.nextRand() * 6.0, 2.0, -myDx * 0.15 + this.nextRand() * 14.0, -myDy * 0.15 + this.nextRand() * 14.0, 14.0, 0.34, 3.0, 0x5d5478, 1)
+        this.myDustCd = this.mySprinting ? 0.065 : 0.13
+        const dCol: i32 = this.mySprinting ? 0xffcf5a : 0x5d5478
+        this.spawnPart(this.myVX + this.nextRand() * 6.0, this.myVY + this.nextRand() * 6.0, 2.0, -myDx * 0.15 + this.nextRand() * 14.0, -myDy * 0.15 + this.nextRand() * 14.0, 14.0, 0.34, this.mySprinting ? 3.8 : 3.0, dCol, this.mySprinting ? 0 : 1)
       }
     }
+    // Smooth 3D hero facing yaw: face boss on attack/cast, movement dir when running, or camera forward on RMB steer!
+    let wantHeroYaw: f64 = this.myYaw
+    if ((this.mySwing > 0.05 || this.castSlot !== 0) && this.bossId !== toU32(0) && this.bossAlive) {
+      wantHeroYaw = Math.atan2(this.bossY - this.myVY, this.bossX - this.myVX)
+    } else if (mySp > 12.0) {
+      wantHeroYaw = Math.atan2(myDy, myDx)
+    } else if (this.rmbDown) {
+      wantHeroYaw = this.camYaw
+    }
+    let hdy: f64 = wantHeroYaw - this.myYaw
+    while (hdy > 3.14159265) {
+      hdy = hdy - 6.2831853
+    }
+    while (hdy < -3.14159265) {
+      hdy = hdy + 6.2831853
+    }
+    this.myYaw = this.myYaw + hdy * fmin(1.0, dt * 14.0)
     if (this.mySwing > 0.0) {
       this.mySwing = fmax(0.0, this.mySwing - dt * 3.4)
+    }
+
+    // Tick active WoW-style cast bar (interrupt on movement or death; fire when complete!)
+    if (this.castSlot !== 0) {
+      if (this.myHp <= 0) {
+        this.castSlot = 0
+      } else if (this.curDx !== 0.0 || this.curDy !== 0.0) {
+        this.castSlot = 0
+        this.showErr("CAST INTERRUPTED")
+      } else {
+        if (this.nextRand() > 0.15) {
+          const ca: f64 = this.nextRand() * 6.2831853 + 3.1415926
+          const cr: f64 = 18.0 + (this.nextRand() + 0.5) * 16.0
+          this.spawnPart(this.myVX + Math.cos(ca) * cr, this.myVY + Math.sin(ca) * cr, 6.0, -Math.cos(ca) * 28.0, -Math.sin(ca) * 28.0, 52.0, 0.28, 3.0, this.castSlot === 4 ? 0xffcf5a : classColor(this.myCls), 0)
+        }
+        if (this.nowTime - this.castStartMs >= this.castDurMs) {
+          const fired: i32 = this.castSlot
+          this.castSlot = 0
+          this.fireSkillNow(fired)
+        }
+      }
+    }
+
+    // Tick persistent player AoE ground zones
+    for (let i: i32 = 0; i < MAX_AOE; i++) {
+      if (aoeActive[i] !== 0) {
+        aoeAge[i] = aoeAge[i] + dt
+        if (aoeAge[i] >= aoeLife[i]) {
+          aoeActive[i] = 0
+        }
+      }
     }
 
     for (let i: i32 = 0; i < this.entN; i++) {
@@ -2772,6 +2690,17 @@ class GameState {
         } else if (isoDx > 4.0) {
           entFace[i] = 1.0
         }
+        const ty: f64 = Math.atan2(edy, edx)
+        let dty: f64 = ty - entYaw[i]
+        while (dty > 3.14159265) {
+          dty = dty - 6.2831853
+        }
+        while (dty < -3.14159265) {
+          dty = dty + 6.2831853
+        }
+        entYaw[i] = entYaw[i] + dty * fmin(1.0, dt * 10.0)
+      } else if (entSwing[i] > 0.05 && this.bossId !== toU32(0) && this.bossAlive) {
+        entYaw[i] = Math.atan2(this.bossY - entVY[i], this.bossX - entVX[i])
       }
       if (entSwing[i] > 0.0) {
         entSwing[i] = fmax(0.0, entSwing[i] - dt * 3.2)
@@ -2832,35 +2761,37 @@ class GameState {
         }
       }
     }
-    // Smoothly aim the third-person WoW camera behind the player toward the boss (or rumble site)
-    let wantYaw: f64 = this.camYaw
-    if (this.hasRumble) {
-      const rdx: f64 = this.rumbleX - this.myVX
-      const rdy: f64 = this.rumbleY - this.myVY
-      if (rdx * rdx + rdy * rdy > 900.0) {
-        wantYaw = Math.atan2(rdy, rdx)
+    // Auto-aim toward boss only before manual mouse turn or while [F: RUSH] is active!
+    if (this.autoRun || !this.camManual) {
+      let wantYaw: f64 = this.camYaw
+      if (this.hasRumble) {
+        const rdx: f64 = this.rumbleX - this.myVX
+        const rdy: f64 = this.rumbleY - this.myVY
+        if (rdx * rdx + rdy * rdy > 900.0) {
+          wantYaw = Math.atan2(rdy, rdx)
+        }
+      } else if (this.bossId !== toU32(0)) {
+        const bdx: f64 = this.bossX - this.myVX
+        const bdy: f64 = this.bossY - this.myVY
+        if (bdx * bdx + bdy * bdy > 900.0) {
+          wantYaw = Math.atan2(bdy, bdx)
+        }
       }
-    } else if (this.bossId !== toU32(0)) {
-      const bdx: f64 = this.bossX - this.myVX
-      const bdy: f64 = this.bossY - this.myVY
-      if (bdx * bdx + bdy * bdy > 900.0) {
-        wantYaw = Math.atan2(bdy, bdx)
+      let dyaw: f64 = wantYaw - this.camYaw
+      while (dyaw > 3.14159265) {
+        dyaw = dyaw - 6.2831853
       }
+      while (dyaw < -3.14159265) {
+        dyaw = dyaw + 6.2831853
+      }
+      this.camYaw = this.camYaw + dyaw * fmin(1.0, dt * 4.5)
     }
-    let dyaw: f64 = wantYaw - this.camYaw
-    while (dyaw > 3.14159265) {
-      dyaw = dyaw - 6.2831853
-    }
-    while (dyaw < -3.14159265) {
-      dyaw = dyaw + 6.2831853
-    }
-    this.camYaw = this.camYaw + dyaw * fmin(1.0, dt * 4.5)
     this.camFwdX = Math.cos(this.camYaw)
     this.camFwdY = Math.sin(this.camYaw)
     this.camRightX = -this.camFwdY
     this.camRightY = this.camFwdX
-    this.camPosX = this.myVX - this.camFwdX * 175.0
-    this.camPosY = this.myVY - this.camFwdY * 175.0
+    this.camPosX = this.myVX - this.camFwdX * this.camDist
+    this.camPosY = this.myVY - this.camFwdY * this.camDist
     this.camX = this.myVX
     this.camY = this.myVY
 
@@ -2898,6 +2829,104 @@ class GameState {
         wr = age * this.waveSpeed
       }
     }
+    // Cached 3D Biome Trees & Landmarks: only rebuild when player moves > 35u (ZERO CPU cost when orbiting camera!)
+    const pdxC: f64 = this.myVX - this.propGridX
+    const pdyC: f64 = this.myVY - this.propGridY
+    if (pdxC * pdxC + pdyC * pdyC > 1225.0 || ax !== this.propGridBossX) {
+      this.propGridX = this.myVX
+      this.propGridY = this.myVY
+      this.propGridBossX = ax
+      this.w3d.clearProps()
+      const cell3: f64 = 200.0
+      const gx0: i32 = toI32(Math.floor(this.myVX / cell3))
+      const gy0: i32 = toI32(Math.floor(this.myVY / cell3))
+      for (let gx: i32 = gx0 - 5; gx <= gx0 + 5; gx++) {
+        for (let gy: i32 = gy0 - 5; gy <= gy0 + 5; gy++) {
+          const h: f64 = tileHash(gx, gy)
+          if (h < 0.62) {
+            continue
+          }
+          const jx: f64 = (tileHash(gx * 13 + 7, gy * 17 + 3) - 0.5) * 115.0
+          const jy: f64 = (tileHash(gy * 19 + 5, gx * 11 + 9) - 0.5) * 115.0
+          const wx: f64 = (toF64(gx) + 0.5) * cell3 + jx
+          const wy: f64 = (toF64(gy) + 0.5) * cell3 + jy
+          if (wx < 40.0 || wx >= 9960.0 || wy < 40.0 || wy >= 9960.0) {
+            continue
+          }
+          if (hasA) {
+            const adx: f64 = wx - ax
+            const ady: f64 = wy - ay
+            if (adx * adx + ady * ady < 385.0 * 385.0) {
+              continue
+            }
+          }
+          const pdx: f64 = wx - this.myVX
+          const pdy: f64 = wy - this.myVY
+          if (pdx * pdx + pdy * pdy > 1350.0 * 1350.0) {
+            continue
+          }
+          const py: f64 = terrainHeight(wx, wy, ax, ay, hasA)
+          const tb: i32 = biomeAt(wx, wy)
+          const kind: i32 = h > 0.85 ? 1 : 0
+          const sc3: f64 = kind === 0 ? 0.85 + (h - 0.62) * 1.85 : 0.85 + (h - 0.85) * 2.2
+          const yaw3: f64 = tileHash(gx * 29 + 1, gy * 31 + 3) * 6.2831853
+          this.w3d.pushProp(wx, py, wy, sc3, yaw3, kind, tb, h)
+        }
+      }
+    }
+
+    // Populate depth-tested 3D articulated WoW heroes (self + nearby players)
+    this.w3d.clearHeroes()
+    if (this.joined) {
+      const myJumpArc: f64 = this.myJumpT > 0.0 ? Math.sin((this.myJumpT / 0.55) * 3.14159) : 0.0
+      const myY3: f64 = terrainHeight(this.myVX, this.myVY, ax, ay, hasA) + myJumpArc * 28.0
+      const myCastA: f64 = this.castSlot !== 0 && this.castDurMs > 0.0 ? fmax(0.15, fmin(1.0, (this.nowTime - this.castStartMs) / this.castDurMs)) : 0.0
+      const myRunA: f64 = this.myJumpT > 0.0 ? 0.0 : fmin(1.0, this.mySpeed / 80.0)
+      this.w3d.pushHero(
+        this.myVX,
+        myY3,
+        this.myVY,
+        this.myYaw,
+        this.myCls,
+        this.myWalk,
+        this.mySwing,
+        myCastA,
+        myRunA,
+        this.mySprinting ? 1.0 : 0.0,
+        this.myHp <= 0,
+        true
+      )
+    }
+    for (let i: i32 = 0; i < this.entN; i++) {
+      const ex: f64 = entVX[i]
+      const ez: f64 = entVY[i]
+      const ddx: f64 = ex - this.myVX
+      const ddz: f64 = ez - this.myVY
+      if (ddx * ddx + ddz * ddz > 1400.0 * 1400.0) {
+        continue
+      }
+      const fl: i32 = entFlags[i]
+      const act: i32 = fl >> 5
+      const jZ: f64 = act === 4 ? 22.0 : 0.0
+      const ey3: f64 = terrainHeight(ex, ez, ax, ay, hasA) + jZ
+      const eRunA: f64 = act === 4 ? 0.0 : fmin(1.0, entSpeed[i] / 80.0)
+      const eSw: f64 = act === 4 ? 0.0 : entSwing[i] > 0.05 ? entSwing[i] : act > 0 ? 0.55 : 0.0
+      this.w3d.pushHero(
+        ex,
+        ey3,
+        ez,
+        entYaw[i],
+        fl & 3,
+        entWalk[i],
+        eSw,
+        0.0,
+        eRunA,
+        entSpeed[i] > 125.0 ? 1.0 : 0.0,
+        (fl & 4) !== 0,
+        false
+      )
+    }
+
     this.w3d.renderScene(
       this.myVX,
       this.myVY,
@@ -2927,6 +2956,8 @@ class GameState {
       this.myVY,
       this.camFwdX,
       this.camFwdY,
+      this.camPitch,
+      this.camDist,
       ax,
       ay,
       hasA,
@@ -2942,12 +2973,6 @@ class GameState {
     }
 
     this.drawGround()
-    if (this.hasHot) {
-      this.drawIsoRing(this.hotX, this.hotY, this.hotR, 0x5c4c28, 1.0)
-    }
-    if (this.bossId !== toU32(0) && this.bossAlive && !(this.w3d.ready && gfxPassesReady())) {
-      this.drawIsoRing(this.bossX, this.bossY, REACH, 0x6e2430, 1.0)
-    }
     if (this.hasRumble) {
       const pulse: f64 = 0.5 + 0.5 * Math.sin(this.nowTime / 120.0)
       this.drawIsoRing(this.rumbleX, this.rumbleY, 60.0 + 30.0 * pulse, 0xff3d00, 3.0)
@@ -3141,6 +3166,11 @@ const makeSound = (id: i32): f64[] => {
     const buf = synthSilence(0.14, sr)
     synthTone(buf, sr, 0.0, 0.14, 480.0, 180.0, SYNTH_NOISE, 0.20, 16.0)
     synthTone(buf, sr, 0.0, 0.09, 620.0, 920.0, SYNTH_TRIANGLE, 0.18, 18.0)
+    return buf
+  }
+  if (id === SND_ERR) {
+    const buf = synthSilence(0.10, sr)
+    synthTone(buf, sr, 0.0, 0.10, 145.0, 92.0, SYNTH_SQUARE, 0.15, 20.0)
     return buf
   }
   return []

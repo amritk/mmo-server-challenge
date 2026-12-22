@@ -85,6 +85,7 @@ const X_BUFF: i32 = 0xaa
 const C_CLASS: i32 = 0xb0
 const C_JUMP: i32 = 0xb2
 const C_SKILL: i32 = 0xb3
+const C_SPRINT: i32 = 0xb4
 const JUMP_TICKS: i32 = 11 // 0.55s air time
 const JUMP_COOLDOWN: i32 = 16 // 0.8s cooldown
 const CHAT_COOLDOWN: i32 = 40
@@ -313,6 +314,7 @@ export class Worker {
   jumpUntil: i32[]
   jumpCd: i32[]
   skillCd: i32[]
+  sprintOn: u8[]
   waveHit: i32[]
   buffStacks: i32[]
   buffUntil: i32[]
@@ -424,6 +426,7 @@ export class Worker {
     this.jumpUntil = new Array<i32>(cap)
     this.jumpCd = new Array<i32>(cap)
     this.skillCd = new Array<i32>(cap * 3)
+    this.sprintOn = new Array<u8>(cap)
     this.waveHit = new Array<i32>(cap)
     this.buffStacks = new Array<i32>(cap)
     this.buffUntil = new Array<i32>(cap)
@@ -664,6 +667,7 @@ export class Worker {
     this.actUntil[l] = 0
     this.jumpUntil[l] = 0
     this.jumpCd[l] = 0
+    this.sprintOn[l] = toU8(0)
     this.skillCd[l * 3] = 0
     this.skillCd[l * 3 + 1] = 0
     this.skillCd[l * 3 + 2] = 0
@@ -773,6 +777,8 @@ export class Worker {
           this.onJump(l)
         } else if (op === C_SKILL && this.state[l] === ST_JOINED && plen === 1) {
           this.onSkill(l, toI32(this.rbuf[a]))
+        } else if (op === C_SPRINT && this.state[l] === ST_JOINED && plen === 1) {
+          this.sprintOn[l] = toU8(toI32(this.rbuf[a]) !== 0 ? 1 : 0)
         } else if (op === X_CHAT && this.state[l] === ST_JOINED) {
           this.onChat(l, a, plen)
         }
@@ -1056,7 +1062,7 @@ export class Worker {
     if (ex * ex + ey * ey > reach * reach) {
       return
     }
-    let d: i32 = slot === 2 ? 18 : slot === 3 ? 8 : 36
+    let d: i32 = slot === 2 ? 24 : slot === 3 ? 8 : 65
     if (this.buffUntil[l] > this.tick && this.buffStacks[l] > 0) {
       d = toI32((d * (100 + this.buffStacks[l] * 15)) / 100)
     }
@@ -1344,8 +1350,9 @@ export class Worker {
         const ddx: f32 = this.dx[l]
         const ddy: f32 = this.dy[l]
         if (ddx !== 0 || ddy !== 0) {
-          this.px[l] = stepAxis(this.px[l], ddx)
-          this.py[l] = stepAxis(this.py[l], ddy)
+          const sp: f32 = this.sprintOn[l] !== 0 ? toF32(1.65) : toF32(1.0)
+          this.px[l] = stepAxis(this.px[l], ddx * sp)
+          this.py[l] = stepAxis(this.py[l], ddy * sp)
         }
         put32(po, o, this.sess[l])
         putF32(po, o + 4, this.px[l])
@@ -1419,27 +1426,36 @@ export class Worker {
         continue
       }
       this.region.read(this.lay.pos(par, j * cap), this.posIn, j * cap * POS_REC, hw * POS_REC)
+      const pin0: u8[] = this.posIn
+      const wida: u32[] = this.wid
+      const wal: u8[] = this.walive
+      const wxa: f32[] = this.wx
+      const wya: f32[] = this.wy
+      const wfla: u8[] = this.wfl
+      const gca: i32[] = this.gcell
+      const ncid: u32[] = this.nameCacheId
+      const gBase: i32 = j * cap
       for (let l: i32 = 0; l < hw; l++) {
-        const g: i32 = j * cap + l
+        const g: i32 = gBase + l
         const o: i32 = g * POS_REC
-        const id: u32 = get32(this.posIn, o)
-        this.wid[g] = id
-        const alive: u8 = this.posIn[o + 13]
-        this.walive[g] = alive
+        const id: u32 = get32(pin0, o)
+        uncheckedSet(wida, g, id)
+        const alive: u8 = uncheckedGet(pin0, o + 13)
+        uncheckedSet(wal, g, alive)
         if (alive === 0) {
           continue
         }
-        const x: f32 = getF32(this.posIn, o + 4)
-        const y: f32 = getF32(this.posIn, o + 8)
-        this.wx[g] = x
-        this.wy[g] = y
-        this.wfl[g] = this.posIn[o + 12]
+        const x: f32 = getF32(pin0, o + 4)
+        const y: f32 = getF32(pin0, o + 8)
+        uncheckedSet(wxa, g, x)
+        uncheckedSet(wya, g, y)
+        uncheckedSet(wfla, g, uncheckedGet(pin0, o + 12))
         const b: i32 = ((g & 3) * GRID + cellOf(y)) * GRID + cellOf(x)
-        uncheckedSet(this.gcell, g, b)
+        uncheckedSet(gca, g, b)
         uncheckedSet(st, b + 1, uncheckedGet(st, b + 1) + 1)
-        if (this.nameCacheId[g] !== id) {
+        if (uncheckedGet(ncid, g) !== id) {
           this.region.read(this.lay.name(g), this.nameCache, g * NAME_REC, NAME_REC)
-          this.nameCacheId[g] = id
+          uncheckedSet(ncid, g, id)
         }
       }
     }
@@ -1454,15 +1470,20 @@ export class Worker {
     const gxa: f32[] = this.gx
     const gya: f32[] = this.gy
     const gsl: i32[] = this.gslot
+    const wal2: u8[] = this.walive
+    const wxa2: f32[] = this.wx
+    const wya2: f32[] = this.wy
+    const gca2: i32[] = this.gcell
     for (let j: i32 = this.lay.workers - 1; j >= 0; j--) {
+      const gBase: i32 = j * cap
       for (let l: i32 = this.whw[j] - 1; l >= 0; l--) {
-        const g: i32 = j * cap + l
-        if (this.walive[g] === 0) {
+        const g: i32 = gBase + l
+        if (uncheckedGet(wal2, g) === 0) {
           continue
         }
-        const x: f32 = this.wx[g]
-        const y: f32 = this.wy[g]
-        const b: i32 = uncheckedGet(this.gcell, g)
+        const x: f32 = uncheckedGet(wxa2, g)
+        const y: f32 = uncheckedGet(wya2, g)
+        const b: i32 = uncheckedGet(gca2, g)
         const at: i32 = uncheckedGet(st, b + 1) - 1
         uncheckedSet(st, b + 1, at)
         uncheckedSet(gxa, at, x)
@@ -1787,8 +1808,9 @@ export class Worker {
   view(l: i32): void {
     const NEAR2: f32 = 2500
     const AOI2: f32 = 22500
-    const KEEP2: f32 = 22501
+    const KEEP2: f32 = 22500
     const self: i32 = this.me * this.cap + l
+    const selfPh: i32 = self & 3
     const x: f32 = this.px[l]
     const y: f32 = this.py[l]
     const due: i32 = this.tick & 3
@@ -1812,7 +1834,16 @@ export class Worker {
     const nr1: i32 = cr < GRID - 1 ? cr + 1 : GRID - 1
     const nc0: i32 = cc > 0 ? cc - 1 : 0
     const nc1: i32 = cc < GRID - 1 ? cc + 1 : GRID - 1
-    // near (non-due phases): 3x3 cells tightened to the 50-unit circle chord per row
+    // Precompute exact 50u circle-chord column spans for up to 3 rows (nr0..nr1)
+    let rA: i32 = -1
+    let c0A: i32 = 0
+    let c1A: i32 = -1
+    let rB: i32 = -1
+    let c0B: i32 = 0
+    let c1B: i32 = -1
+    let rC: i32 = -1
+    let c0C: i32 = 0
+    let c1C: i32 = -1
     for (let r: i32 = nr0; r <= nr1; r++) {
       let ndy: f32 = 0
       if (r < cr) {
@@ -1827,15 +1858,39 @@ export class Worker {
       const nMaxDx: f32 = toF32(Math.sqrt(toF64(nrem2)))
       const rc0: i32 = cellOf(x - nMaxDx)
       const rc1: i32 = cellOf(x + nMaxDx)
-      for (let ph: i32 = 0; ph < 4; ph++) {
-        if (ph === due) {
-          continue
+      if (rA < 0) {
+        rA = r
+        c0A = rc0
+        c1A = rc1
+      } else if (rB < 0) {
+        rB = r
+        c0B = rc0
+        c1B = rc1
+      } else {
+        rC = r
+        c0C = rc0
+        c1C = rc1
+      }
+    }
+    // near (non-due phases): phase-outer scan keeps bstart/gx/gy/gslot/vis/vsum sequential & emit[] runs contiguous
+    for (let ph: i32 = 0; ph < 4; ph++) {
+      if (ph === due) {
+        continue
+      }
+      const phBase: i32 = ph * this.vStride + l * this.wpp
+      const phSBase: i32 = ph * this.sStride + l * this.spp
+      const phGrid: i32 = ph * GRID * GRID
+      const checkSelf: boolean = ph === selfPh
+      for (let ri: i32 = 0; ri < 3; ri++) {
+        const r: i32 = ri === 0 ? rA : ri === 1 ? rB : rC
+        if (r < 0) {
+          break
         }
-        const kb: i32 = (ph * GRID + r) * GRID
+        const rc0: i32 = ri === 0 ? c0A : ri === 1 ? c0B : c0C
+        const rc1: i32 = ri === 0 ? c1A : ri === 1 ? c1B : c1C
+        const kb: i32 = phGrid + r * GRID
         const a: i32 = uncheckedGet(st, kb + rc0)
         const b: i32 = uncheckedGet(st, kb + rc1 + 1)
-        const phBase: i32 = ph * this.vStride + l * this.wpp
-        const phSBase: i32 = ph * this.sStride + l * this.spp
         for (let k: i32 = a; k < b; k++) {
           const ex: f32 = uncheckedGet(gxa, k) - x
           const ey: f32 = uncheckedGet(gya, k) - y
@@ -1843,7 +1898,7 @@ export class Worker {
             continue
           }
           const g: i32 = uncheckedGet(gsl, k)
-          if (g === self) {
+          if (checkSelf && g === self) {
             continue
           }
           const widx: i32 = g >> 8
@@ -1863,13 +1918,14 @@ export class Worker {
     }
     // interior 3x3 of the due phase: every point in these cells is < 100*sqrt(2) = 141.4 < 150,
     // so every player here is guaranteed in view with no distance check needed
+    const dueCheckSelf: boolean = due === selfPh
     for (let r: i32 = nr0; r <= nr1; r++) {
       const kb: i32 = (due * GRID + r) * GRID
       const a: i32 = uncheckedGet(st, kb + nc0)
       const b: i32 = uncheckedGet(st, kb + nc1 + 1)
       for (let k: i32 = a; k < b; k++) {
         const g: i32 = uncheckedGet(gsl, k)
-        if (g === self) {
+        if (dueCheckSelf && g === self) {
           continue
         }
         const widx: i32 = g >> 8
@@ -1928,8 +1984,7 @@ export class Worker {
           for (let k: i32 = a; k < b; k++) {
             const ex: f32 = uncheckedGet(gxa, k) - x
             const ey: f32 = uncheckedGet(gya, k) - y
-            const d2: f32 = ex * ex + ey * ey
-            if (d2 > KEEP2) {
+            if (ex * ex + ey * ey > KEEP2) {
               continue
             }
             const g: i32 = uncheckedGet(gsl, k)
@@ -1938,9 +1993,6 @@ export class Worker {
             const bit: u64 = toU64(1) << toU64((g >> 2) & 63)
             const word: u64 = uncheckedGet(vis, wi)
             if ((word & bit) === toU64(0)) {
-              if (d2 > AOI2) {
-                continue
-              }
               uncheckedSet(vis, wi, word | bit)
               const si: i32 = sbaseDue + (widx >> 6)
               uncheckedSet(vsum, si, uncheckedGet(vsum, si) | (toU64(1) << toU64(widx & 63)))
@@ -2117,30 +2169,25 @@ export class Worker {
     }
     if (bossNow) {
       put16(out, o, 8)
-      out[o + 2] = toU8(X_BOSS)
+      uncheckedSet(out, o + 2, toU8(X_BOSS))
       put32(out, o + 3, this.boss.id)
-      out[o + 7] = this.boss.flags
+      uncheckedSet(out, o + 7, this.boss.flags)
       put16(out, o + 8, this.boss.hpPermille())
       o = o + 10
     }
-    // TICK_END
-    if (o + 21 > b + (seg + 1) * SEG) {
-      this.pad(o, b + (seg + 1) * SEG)
-      seg = seg + 1
-      o = this.dataHeader(l, seg)
-    }
+    // TICK_END (room already guaranteed by `tail` check above)
     put16(out, o, 19)
-    out[o + 2] = toU8(S_TICK_END)
+    uncheckedSet(out, o + 2, toU8(S_TICK_END))
     put32(out, o + 3, toU32(this.tick))
     put32(out, o + 7, this.moveSeq[l])
     putF32(out, o + 11, this.px[l])
     putF32(out, o + 15, this.py[l])
-    out[o + 19] = this.flags[l]
-    out[o + 20] = 0
+    uncheckedSet(out, o + 19, this.flags[l])
+    uncheckedSet(out, o + 20, toU8(0))
     o = o + 21
     const nseg: i32 = seg + 1
     for (let s: i32 = 0; s < nseg; s++) {
-      out[b + s * SEG + 18] = toU8(nseg)
+      uncheckedSet(out, b + s * SEG + 18, toU8(nseg))
     }
     // queue on the socket's batch: messages of at most GSO_MAX segments each
     const k: i32 = this.sock[l]
@@ -2184,13 +2231,13 @@ export class Worker {
   dataHeader(l: i32, seg: i32): i32 {
     const o: i32 = this.ob + seg * SEG
     const out: u8[] = this.out
-    out[o] = toU8(K_DATA)
+    uncheckedSet(out, o, toU8(K_DATA))
     put32(out, o + 1, this.sess[l])
     put32(out, o + 5, this.recvNext[l])
     put32(out, o + 9, toU32(this.tick))
     put32(out, o + 13, this.relNext[l])
-    out[o + 17] = toU8(seg)
-    out[o + 18] = 0
+    uncheckedSet(out, o + 17, toU8(seg))
+    uncheckedSet(out, o + 18, toU8(0))
     put16(out, o + 19, 0)
     return o + DATA_HDR
   }

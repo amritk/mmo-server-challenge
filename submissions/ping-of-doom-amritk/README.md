@@ -10,25 +10,27 @@ and passes `tide-bot --mode check`. Every period's boss lands on the hotspot, fi
 and an 8-second expanding **Stadium Wave** shockwave ring (`X_WAVE`) to leap over, and grants every
 attacker a 5-minute stacking **Slayer** damage buff (`X_BUFF`, up to `x5` / `+75%`, resets on death)
 when defeated; the extensions are in [docs/PROTOCOL.md](docs/PROTOCOL.md). The
-browser client is Nish too: [client/main.ts](client/main.ts) is a `nish/gfx` game, built by
-`build.sh` to `web/wasm/` and run by `nish/page/gfx` on WebGPU. It renders a 3-biome continent
-(Volcanic Caldera, Emerald Plains, Twilight Voidwood) with 4 hero classes and 4 raid bosses from
-`web/world-atlas.png` and `web/sprites-atlas.png`, Hades 2-style client-predicted movement, and input
-through a `GfxActionMap` (WASD/arrows to move, `1`–`4` or click for class skills & dash, `Space` to
-jump over shockwaves, `F` to rush the boss, `Enter` to chat locally; gamepad and touch `GfxStick`
-supported), sounds from `nish/synth` played through `nish/gfx/audio`, and the WebSocket through
-`nish/host/socket`, which `nish/page/gfx` pumps. The earlier
-plain-JavaScript client is `web/classic.html`, for browsers without WebGPU.
+browser client is Nish too: [client/main.ts](client/main.ts) + [client/world3d.ts](client/world3d.ts) is a full 3D `nish/gfx` game, built by
+`build.sh` to `web/wasm/` and run by `nish/page/gfx` on WebGPU. It renders a 3-biome 3D heightmap continent
+(Volcanic Caldera, Emerald Plains, Twilight Voidwood) with HDR bloom, volumetric boss sky beacons,
+4 runic Aegis cover monoliths, articulated 3D CC0 KayKit heroes (`web/heroes3d.bin`, `web/kaykit-atlas.png`)
+and 3D KayKit forest trees/boulders/crags (`web/props3d.bin`), 4 Ping/HTTP-themed classes
+(TCP Knight, Socket Mage, Packet Ranger, Proxy Cleric) with WoW-style cast bars, 3D AoE telegraphs,
+third-person pointer-lock mouse turning, scroll zoom, and `Shift` sprint (`C_SPRINT`), plus `GfxActionMap`
+input (`WASD` move, `1`–`4` skills & dash, `Space` jump over shockwaves, `F` rush boss, `Enter` chat;
+gamepad and touch `GfxStick` supported), `nish/synth` audio through `nish/gfx/audio`, and WebSocket via
+`nish/host/socket`. The earlier plain-JavaScript client is `web/classic.html`, for browsers without WebGPU.
+3D hero & nature models are CC0 1.0 Public Domain assets by Kay Lousberg ([KayKit](https://www.kaylousberg.com)).
 
 - **Language:** [Nish](https://github.com/amritk/nish), a TypeScript-syntax language compiled
-  ahead of time to native code through LLVM. Nish 0.70.0 is pinned in `install.sh` (the client needs its `nish/gfx` input, audio and `nish/host/socket`).
+  ahead of time to native code through LLVM. Nish 0.74.0 is pinned in `install.sh` (the client needs its `nish/gfx` input, audio and `nish/host/socket`).
 - **Dependencies:** none outside Nish's standard library (`nish:net`, `nish/sync/shm`, `nish/bytes`,
   prefork).
 
 ## Running it
 
 ```bash
-sudo ./install.sh                 # clang-18, Node 22, nish@0.70.0 into /opt/nish
+sudo ./install.sh                 # clang-18, Node 22, nish@0.74.0 into /opt/nish
 ./build.sh                        # -> bin/ping-of-doom
 HOTSPOT_SEED=42 PORT=7000 ./run.sh
 # from the repo root, in another shell:
@@ -127,6 +129,7 @@ other 24, over loopback, so there is no NIC limit. `--step-secs 60`, the officia
 | **+ zero-copy per-socket flush, per-phase `vsum`, `cellOf` mul, cached `gcell[]`** (2026-12-15, half-rig: 8 server + 8 bot CPUs, `SERVER_CPUS=4-7,20-23`) | 22k PASS (p99 **5 ms**, p50 2 / p95 4), 23k PASS (p99 **18 ms**, **`57,754 B/p/s`**, vis 100.000%); at 24k `views` dropped 29.4→**28.5 ms** (`2,092 µs/MB`), `peakLate` 105→**57.1 ms**, `gather` 875→**843 µs** |
 | **Nish 0.70.0 + `--cpu x86-64-v3` (AVX2/FMA/BMI1) + bounds/layout cleanup** (2026-12-16, half-rig: 8 server + 8 bot CPUs) | 22k PASS (p99 **6 ms**), 23k PASS (p99 **18 ms**, **`57,580 B/p/s`**, `views` dropped 21.06→**19.55 ms**, **`2,616 µs/MB`**), 24k VOID (`tide-bot` overloaded on 8 CPUs, `0` resends) |
 | **+ unchecked `put/get` + phase-major `vis[]` (4× denser 1 KB/player/phase)** (2026-12-16, half-rig: 8 server + 8 bot CPUs) | 22k PASS (p99 **5 ms**, p50 2 / p95 4), 23k PASS (p99 **18 ms**, **`57,075 B/p/s`**, `views` **18.84 ms** / **`2,502 µs/MB`**, `gather` **642 µs**), 24k `views` **28.36 ms**, `peakV` **53.9 ms**, `peakLate` **69.9 ms** (-63%) |
+| **+ phase-outer near-AOI scan, `selfPh` hoist, exact `KEEP2=22500`, unchecked `gather()`/`send()`** (2026-12-22, half-rig: 8 server + 8 bot CPUs, seed 42) | 22k PASS (p50 2 / p95 4 / p99 **4 ms**, vis 100.000%), 23k PASS (p50 7 / p95 14 / p99 **17 ms**, vis 100.000% of 13.4M checks, **`37,152 B/p/s`**); paired A/B vs previous: `gather` 559→**527 µs** (-5.7%), `views` 2,829→**2,814 µs/MB**, `peakLate` 3.31→**0.13 ms** |
 
 The bot seed is random and the crowd density changes from run to run, so ±1k between single
 ramps is noise. Compare builds with back-to-back ramps.
