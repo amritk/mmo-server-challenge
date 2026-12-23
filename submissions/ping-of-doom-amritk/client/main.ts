@@ -2890,7 +2890,7 @@ class GameState {
       const myJumpArc: f64 = this.myJumpT > 0.0 ? Math.sin((this.myJumpT / 0.55) * 3.14159) : 0.0
       const myY3: f64 = terrainHeight(this.myVX, this.myVY, ax, ay, hasA) + myJumpArc * 28.0
       const myCastA: f64 = this.castSlot !== 0 && this.castDurMs > 0.0 ? fmax(0.15, fmin(1.0, (this.nowTime - this.castStartMs) / this.castDurMs)) : 0.0
-      const myRunA: f64 = this.myJumpT > 0.0 ? 0.0 : fmin(1.0, this.mySpeed / 80.0)
+      const myRunA: f64 = this.myJumpT > 0.0 ? -fmax(0.2, myJumpArc) : fmin(1.0, this.mySpeed / 80.0)
       this.w3d.pushHero(
         this.myVX,
         myY3,
@@ -2918,7 +2918,7 @@ class GameState {
       const act: i32 = fl >> 5
       const jZ: f64 = act === 4 ? 22.0 : 0.0
       const ey3: f64 = terrainHeight(ex, ez, ax, ay, hasA) + jZ
-      const eRunA: f64 = act === 4 ? 0.0 : fmin(1.0, entSpeed[i] / 80.0)
+      const eRunA: f64 = act === 4 ? -0.85 : fmin(1.0, entSpeed[i] / 80.0)
       const eSw: f64 = act === 4 ? 0.0 : entSwing[i] > 0.05 ? entSwing[i] : act > 0 ? 0.55 : 0.0
       this.w3d.pushHero(
         ex,
