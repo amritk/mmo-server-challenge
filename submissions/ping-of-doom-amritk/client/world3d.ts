@@ -119,15 +119,57 @@ fn fs(in: VSOut) -> @location(0) vec4<f32> {
   var col = mix(skyHor, skyMid, smoothstep(0.0, 0.42, elev));
   col = mix(col, skyTop, smoothstep(0.35, 0.96, elev));
 
-  let c1 = mountain_profile(ang + t * 0.004, 2.2);
-  let c2 = mountain_profile(ang * 1.6 - t * 0.003 + elev * 2.5, 3.8);
-  let cloud = smoothstep(0.42, 0.78, c1 * 0.55 + c2 * 0.45) * smoothstep(0.16, 0.48, elev) * smoothstep(0.95, 0.52, elev);
-  let cloudCol = vec3(0.42, 0.18, 0.18) * b0 + vec3(0.75, 0.86, 0.88) * b1 + vec3(0.38, 0.22, 0.58) * b2;
-  col = mix(col, cloudCol, cloud * 0.32);
+  // Sun / Blood-Moon / Void-Moon celestial disc + atmospheric halo + subtle volumetric god-rays!
+  let sunAng = fract((ang * 0.16) + 0.35) - 0.5;
+  let sunElev = 0.56 * b1 + 0.48 * b0 + 0.62 * b2;
+  let sdx = sunAng * 3.8;
+  let sdy = (elev - sunElev) * 2.2;
+  let sdist = length(vec2(sdx, sdy));
+  let sunCol = vec3(1.55, 0.48, 0.22) * b0 + vec3(1.55, 1.38, 0.98) * b1 + vec3(0.75, 0.55, 1.65) * b2;
+  let disc = smoothstep(0.11, 0.06, sdist);
+  let halo = exp(-sdist * 3.2) * 0.42 + exp(-sdist * 1.2) * 0.16;
+  let rayAng = atan2(sdy, sdx);
+  let rays = (0.5 + 0.5 * sin(rayAng * 10.0 + t * 0.15)) * exp(-sdist * 2.4) * 0.18;
+  col = col + sunCol * (disc * 1.15 + halo + rays) * smoothstep(0.12, 0.28, elev);
+
+  // Twinkling stars & shimmering violet aurora ribbons in Twilight Voidwood (b2) and high dusk sky (b0)
+  if (b2 > 0.05 || b0 > 0.05) {
+    let sp = vec2(ang * 42.0, elev * 38.0);
+    let sg = floor(sp);
+    let sf = fract(sp) - vec2(0.5);
+    let sh = hash1(sg.x * 13.7 + sg.y * 57.3);
+    let star = step(0.982, sh) * smoothstep(0.14, 0.03, length(sf)) * (0.55 + 0.45 * sin(t * 2.6 + sh * 40.0)) * smoothstep(0.32, 0.72, elev);
+    col = col + vec3(0.85, 0.88, 1.0) * star * (b2 * 0.95 + b0 * 0.35);
+    if (b2 > 0.05) {
+      let aurW = sin(ang * 2.6 + t * 0.22 + sin(ang * 1.1 - t * 0.12)) * 0.12;
+      let aurBand = exp(-pow((elev - 0.64 - aurW) * 11.0, 2.0));
+      let aurShim = 0.6 + 0.4 * sin(ang * 9.0 - t * 0.7);
+      col = col + mix(vec3(0.20, 0.85, 0.72), vec3(0.68, 0.28, 1.25), smoothstep(0.50, 0.80, elev)) * aurBand * aurShim * b2 * 0.42;
+    }
+  }
+
+  // 2-layer drifting volumetric cloud banks with sunlit silver/gold rims
+  let c1 = mountain_profile(ang + t * 0.005, 2.1);
+  let c2 = mountain_profile(ang * 1.65 - t * 0.0035 + elev * 2.4, 3.6);
+  let c3 = mountain_profile(ang * 2.8 + t * 0.008 - elev * 1.9, 5.2);
+  let cloudBase = smoothstep(0.40, 0.76, c1 * 0.50 + c2 * 0.35 + c3 * 0.15) * smoothstep(0.16, 0.46, elev) * smoothstep(0.96, 0.50, elev);
+  let cloudEdge = smoothstep(0.55, 0.84, c1 * 0.45 + c3 * 0.55) * cloudBase;
+  let cloudDark = vec3(0.28, 0.12, 0.14) * b0 + vec3(0.52, 0.66, 0.74) * b1 + vec3(0.24, 0.14, 0.42) * b2;
+  let cloudLit = vec3(0.85, 0.34, 0.18) * b0 + vec3(1.05, 1.02, 0.94) * b1 + vec3(0.62, 0.38, 0.95) * b2;
+  let cloudCol = mix(cloudDark, cloudLit, clamp(cloudEdge * 0.85 + exp(-sdist * 2.0) * 0.55, 0.0, 1.0));
+  col = mix(col, cloudCol, cloudBase * 0.48);
 
   let glow = exp(-pow((elev - 0.14) * 5.2, 2.0));
   let glowCol = vec3(0.72, 0.24, 0.10) * b0 + vec3(0.45, 0.62, 0.46) * b1 + vec3(0.42, 0.22, 0.72) * b2;
   col = col + glowCol * glow * 0.38;
+
+  // Subtle biome ambient motes (rising volcanic embers, golden plains pollen, twilight void spores)
+  let mg = floor(vec2(ang * 26.0, (elev - t * 0.025) * 22.0));
+  let mh = hash1(mg.x * 31.1 + mg.y * 89.7);
+  let mCell = fract(vec2(ang * 26.0, (elev - t * 0.025) * 22.0)) - vec2(0.5);
+  let mote = step(0.965, mh) * smoothstep(0.22, 0.04, length(mCell)) * smoothstep(0.08, 0.24, elev) * smoothstep(0.68, 0.30, elev);
+  let moteCol = vec3(1.6, 0.55, 0.12) * b0 + vec3(1.1, 1.05, 0.55) * b1 + vec3(0.75, 0.42, 1.5) * b2;
+  col = col + moteCol * mote * 0.55;
 
   // 2 layered distant mountain range & citadel spire silhouettes
   let hFar = 0.22 + mountain_profile(ang + 1.3, 1.8) * 0.24;
@@ -918,6 +960,12 @@ fn rotX(v: vec3<f32>, a: f32) -> vec3<f32> {
   return vec3(v.x, v.y * c - v.z * s, v.y * s + v.z * c);
 }
 
+fn rotY(v: vec3<f32>, a: f32) -> vec3<f32> {
+  let c = cos(a);
+  let s = sin(a);
+  return vec3(v.x * c + v.z * s, v.y, -v.x * s + v.z * c);
+}
+
 fn rotZ(v: vec3<f32>, a: f32) -> vec3<f32> {
   let c = cos(a);
   let s = sin(a);
@@ -947,54 +995,94 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VSO
   ));
   let part = (np >> 24u) & 255u;
 
+  let t = u.v[4].w;
+  let cls = i32(d1.x + 0.5);
   let walk = d1.y;
   let sw = d1.z;
   let castA = d1.w;
-  let runA = d2.x;
+  let jumpA = max(-d2.x, 0.0);
+  let runA = max(d2.x, 0.0);
   let sprA = d2.y;
   let ghost = d2.z;
   let isSelf = d2.w;
   let sc = select(0.92, 1.04, isSelf > 0.5);
 
   let stride = sin(walk) * runA;
-  let bob = abs(sin(walk)) * runA * (1.4 + sprA * 1.1);
+  let idleA = (1.0 - runA) * (1.0 - jumpA);
+  let breath = sin(t * 2.5 + d0.x * 0.04 + d0.z * 0.04) * idleA;
+  let mageFloat = select(0.0, castA * 2.6, cls == 1);
+  let bob = abs(sin(walk)) * runA * (1.4 + sprA * 1.1) + mageFloat;
   let swSin = sin(sw * 3.14159);
 
-  // Articulated 3D skeletal animation per bone group!
+  // Articulated 3D skeletal animation per bone group: run, jump tuck, idle sway & class-specific swings!
   if (part == 1u) {
-    // Left leg
+    // Left leg: stride on run, athletic knee tuck on jump!
     let piv = vec3(0.0, 7.6, 0.0);
-    let ang = stride * (0.62 + sprA * 0.25);
+    let ang = stride * (0.62 + sprA * 0.25) - jumpA * 0.68;
     lp = rotX(lp - piv, ang) + piv;
     ln = rotX(ln, ang);
   } else if (part == 2u) {
-    // Right leg
+    // Right leg: counter-stride on run, trailing tuck on jump!
     let piv = vec3(0.0, 7.6, 0.0);
-    let ang = -stride * (0.62 + sprA * 0.25);
+    let ang = -stride * (0.62 + sprA * 0.25) + jumpA * 0.42;
     lp = rotX(lp - piv, ang) + piv;
     ln = rotX(ln, ang);
   } else if (part == 3u) {
-    // Left arm + shield: drop down naturally from T-pose (-55 deg), raise on cast!
+    // Left arm + shield: drop naturally (-55 deg), lift on jump/cast, class-specific guard/bow aim!
     let piv = vec3(3.6, 13.4, 0.0);
-    let dropZ = -0.96 * (1.0 - castA * 0.65);
-    let ang = -stride * 0.45 - castA * 1.05 - swSin * 0.25;
+    let dropZ = -0.96 * (1.0 - castA * 0.65 - jumpA * 0.52);
+    var ang = -stride * 0.45 - castA * 1.05 - jumpA * 0.48 + breath * 0.06;
+    if (cls == 1) {
+      ang = ang - swSin * 1.10; // Socket Mage: two-handed spell thrust
+    } else if (cls == 2) {
+      ang = ang - swSin * 1.25; // Packet Ranger: bow-arm raise & aim
+    } else {
+      ang = ang - swSin * 0.35; // Knight/Cleric: shield brace
+    }
     lp = rotX(rotZ(lp - piv, dropZ), ang) + piv;
     ln = rotX(rotZ(ln, dropZ), ang);
   } else if (part == 4u) {
-    // Right arm + weapon: drop down naturally from T-pose (+55 deg), slash on swing!
+    // Right arm + weapon: drop naturally (+55 deg), class-specific cleave / staff thrust / bow draw!
     let piv = vec3(-3.6, 13.4, 0.0);
-    let dropZ = 0.96 * (1.0 - castA * 0.65 - swSin * 0.45);
-    let ang = stride * 0.45 - castA * 1.25 - swSin * 1.55;
+    let dropZ = 0.96 * (1.0 - castA * 0.65 - swSin * 0.52 - jumpA * 0.52);
+    var ang = stride * 0.45 - castA * 1.25 - jumpA * 0.42 - breath * 0.07;
+    if (cls == 2) {
+      // Packet Ranger: draw bowstring back then release
+      ang = ang - swSin * 0.95;
+    } else if (cls == 1) {
+      // Socket Mage: crisp forward staff thrust
+      ang = ang - swSin * 1.45;
+    } else {
+      // TCP Knight & Proxy Cleric: dramatic overhead-to-diagonal cleave!
+      ang = ang - swSin * 1.80;
+    }
     lp = rotX(rotZ(lp - piv, dropZ), ang) + piv;
     ln = rotX(rotZ(ln, dropZ), ang);
   }
 
-  // Forward sprint lean & attack lunge on upper body
-  let lean = runA * (0.10 + sprA * 0.22) + swSin * 0.16;
-  if (lean > 0.01 && lp.y > 7.0) {
+  // Idle breathing chest lift + forward sprint lean + class-specific attack torso twist!
+  if (lp.y > 7.0) {
     let piv = vec3(0.0, 7.0, 0.0);
-    lp = rotX(lp - piv, lean) + piv;
-    ln = rotX(ln, lean);
+    lp.y = lp.y + breath * 0.38;
+    let lean = runA * (0.10 + sprA * 0.24) + swSin * 0.18 + jumpA * 0.14;
+    if (lean > 0.01) {
+      lp = rotX(lp - piv, lean) + piv;
+      ln = rotX(ln, lean);
+    }
+    var twist = 0.0;
+    if (swSin > 0.01) {
+      if (cls == 0 || cls == 3) {
+        // Knight / Cleric: sweeping diagonal cleave torso twist
+        twist = (sw - 0.45) * 1.15 * swSin;
+      } else if (cls == 2) {
+        // Ranger: side-profile bow-draw stance
+        twist = -0.45 * swSin;
+      }
+    }
+    if (abs(twist) > 0.01) {
+      lp = rotY(lp - piv, twist) + piv;
+      ln = rotY(ln, twist);
+    }
   }
 
   lp = (lp + vec3(0.0, bob, 0.0)) * sc;
