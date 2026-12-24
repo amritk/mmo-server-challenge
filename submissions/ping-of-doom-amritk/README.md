@@ -24,14 +24,14 @@ gamepad and touch `GfxStick` supported), `nish/synth` audio through `nish/gfx/au
 3D hero & nature models are CC0 1.0 Public Domain assets by Kay Lousberg ([KayKit](https://www.kaylousberg.com)).
 
 - **Language:** [Nish](https://github.com/amritk/nish), a TypeScript-syntax language compiled
-  ahead of time to native code through LLVM. Nish 0.74.0 is pinned in `install.sh` (the client needs its `nish/gfx` input, audio and `nish/host/socket`).
+  ahead of time to native code through LLVM. Nish 0.75.0 is pinned in `install.sh` (the client needs its `nish/gfx` input, audio and `nish/host/socket`).
 - **Dependencies:** none outside Nish's standard library (`nish:net`, `nish/sync/shm`, `nish/bytes`,
   prefork).
 
 ## Running it
 
 ```bash
-sudo ./install.sh                 # clang-18, Node 22, nish@0.74.0 into /opt/nish
+sudo ./install.sh                 # clang-18, Node 22, nish@0.75.0 into /opt/nish
 ./build.sh                        # -> bin/ping-of-doom
 HOTSPOT_SEED=42 PORT=7000 ./run.sh
 # from the repo root, in another shell:
@@ -132,6 +132,7 @@ other 24, over loopback, so there is no NIC limit. `--step-secs 60`, the officia
 | **+ unchecked `put/get` + phase-major `vis[]` (4× denser 1 KB/player/phase)** (2026-12-16, half-rig: 8 server + 8 bot CPUs) | 22k PASS (p99 **5 ms**, p50 2 / p95 4), 23k PASS (p99 **18 ms**, **`57,075 B/p/s`**, `views` **18.84 ms** / **`2,502 µs/MB`**, `gather` **642 µs**), 24k `views` **28.36 ms**, `peakV` **53.9 ms**, `peakLate` **69.9 ms** (-63%) |
 | **+ phase-outer near-AOI scan, `selfPh` hoist, exact `KEEP2=22500`, unchecked `gather()`/`send()`** (2026-12-22, half-rig: 8 server + 8 bot CPUs, seed 42) | 22k PASS (p50 2 / p95 4 / p99 **4 ms**, vis 100.000%), 23k PASS (p50 7 / p95 14 / p99 **17 ms**, vis 100.000% of 13.4M checks, **`37,152 B/p/s`**); paired A/B vs previous: `gather` 559→**527 µs** (-5.7%), `views` 2,829→**2,814 µs/MB**, `peakLate` 3.31→**0.13 ms** |
 | **Nish 0.74.0 + single 32u grid, viewer-staggered heavy ticks, whole-cell `copyBytes`, zero-`vis[]` 5-tick history `INFO`/`LEAVE`, dynamic `vMove` rings, L2-resident `out[]`** (2026-12-22, half-rig: 8 server + 8 bot CPUs, seed 42) | 22k PASS (p50 2 / p95 4 / p99 **5 ms**, vis 100.000%), 23k PASS (p50 7 / p95 14 / p99 **17 ms**, vis 100.000% of 13.1M checks, **`36,587 B/p/s`**); `views` 17.47→**14.69 ms** (-15.9% at 22k–23k; **1,230 µs/MB** at 30.7 MB/tick crowd peak), `peakV` **24.59 ms**; `--mode check` 24/24 PASS |
+| **Nish 0.75.0 (paired A/B vs 0.74.0, same source)** (2026-12-24, half-rig: 8 server + 8 bot CPUs, seed 42) | 22k PASS (p50 2 / p95 4 / p99 **5 ms**), 23k PASS (p50 6 / p95 13 / p99 **15 ms**, vis 100.000% of 13.2M checks); vs 0.74.0: `gather` 623→**494 µs** (-20.7%), `views` 2,352→**2,256 µs/MB** (-4.1%), `peakV` 22.41→**21.25 ms**, `peakLate` 1.16→**0.15 ms**; `--mode check` 24/24 PASS |
 
 The bot seed is random and the crowd density changes from run to run, so ±1k between single
 ramps is noise. Compare builds with back-to-back ramps.
