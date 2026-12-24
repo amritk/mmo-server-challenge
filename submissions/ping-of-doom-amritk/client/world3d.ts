@@ -729,7 +729,7 @@ fn fs(in: VSOut) -> @location(0) vec4<f32> {
 const PROP3D_WGSL: string = `
 struct U { v: array<vec4<f32>, 8> }
 @group(0) @binding(4) var<uniform> u: U;
-// [0..143] = up to 72 prop instances (2 vec4s each); [144..] = packed KayKit nature vertices (1 vec4/vert)!
+// [0..191] = up to 96 prop instances (2 vec4s each); [192..] = packed KayKit nature & building vertices (1 vec4/vert)!
 @group(0) @binding(6) var<storage, read> props: array<vec4<f32>>;
 
 struct VSOut {
@@ -780,7 +780,7 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VSO
   let bm = i32(d1.z + 0.5);
   let t = u.v[4].w;
 
-  let mv = props[144u + vBase + vid];
+  let mv = props[192u + vBase + vid];
   let pxy = unpack2x16float(bitcast<u32>(mv.x));
   let pz0 = unpack2x16float(bitcast<u32>(mv.y));
   let np = bitcast<u32>(mv.z);
@@ -792,23 +792,40 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VSO
     f32((np >> 8u) & 255u) / 127.5 - 1.0,
     f32((np >> 16u) & 255u) / 127.5 - 1.0
   ));
-  let isLeaf = ((np >> 24u) & 255u) != 0u;
-  var col = vec3<f32>(
+  let tag = (np >> 24u) & 255u;
+  let isLeaf = tag == 1u;
+  let isBldg = tag == 2u;
+  let rawRgb = vec3<f32>(
     f32(rgb & 255u) / 255.0,
     f32((rgb >> 8u) & 255u) / 255.0,
     f32((rgb >> 16u) & 255u) / 255.0
   );
-  col = pow(col, vec3(2.2));
+  var col = pow(rawRgb, vec3(2.2));
   var em = vec3<f32>(0.0);
 
-  // Subtle gentle wind sway on upper foliage
+  // Subtle gentle wind sway on upper foliage (never on buildings!)
   if (isLeaf) {
     let sway = sin(t * 1.5 + basePos.x * 0.012 + basePos.z * 0.012) * max(lp.y - 30.0, 0.0) * 0.025;
     lp.x = lp.x + sway;
   }
 
-  // Biome color grading for Emerald Plains (1), Twilight Voidwood (2), Volcanic Caldera (0)
-  if (bm == 2) {
+  // Biome color grading: buildings get themed banners/roofs & warm lantern windows; nature gets biome foliage!
+  if (isBldg) {
+    let isRoofBanner = rawRgb.b > rawRgb.r + 0.10 && rawRgb.b > rawRgb.g + 0.04;
+    let isWindow = rawRgb.r > 0.72 && rawRgb.g > 0.52 && rawRgb.b < 0.35;
+    if (isWindow) {
+      em = vec3(1.55, 0.95, 0.32);
+    } else if (bm == 0) {
+      // Port 8080 Citadel (Volcanic Caldera): obsidian fortress stone + crimson roofs/banners
+      col = select(col * vec3(0.45, 0.40, 0.44), vec3(0.62, 0.09, 0.06), isRoofBanner);
+    } else if (bm == 1) {
+      // Localhost Keep (Emerald Plains): sunlit medieval sandstone + royal emerald-gold banners
+      col = select(col * vec3(1.06, 1.02, 0.94), vec3(0.08, 0.44, 0.22), isRoofBanner);
+    } else {
+      // DNS Sanctum (Twilight Voidwood): moonlit slate + mystic violet roofs/banners
+      col = select(col * vec3(0.72, 0.68, 0.88), vec3(0.42, 0.14, 0.78), isRoofBanner);
+    }
+  } else if (bm == 2) {
     if (isLeaf) {
       col = mix(vec3(0.18, 0.09, 0.42), vec3(0.55, 0.28, 0.90), clamp(lp.y / 140.0, 0.0, 1.0));
       em = vec3(0.22, 0.08, 0.45) * smoothstep(70.0, 150.0, lp.y);
@@ -840,7 +857,7 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VSO
   o.normal = wn;
   o.col = col;
   o.emissive = em;
-  o.pinfo = vec4(f32(bm), select(0.0, 1.0, isLeaf), lp.y, d1.y);
+  o.pinfo = vec4(f32(bm), f32(tag), lp.y, d1.y);
   o.lpos = lp;
   return o;
 }
@@ -856,15 +873,24 @@ fn fs(in: VSOut) -> @location(0) vec4<f32> {
   }
 
   let bm = i32(in.pinfo.x + 0.5);
-  let isLeaf = in.pinfo.y > 0.5;
+  let tag = i32(in.pinfo.y + 0.5);
+  let isLeaf = tag == 1;
+  let isBldg = tag == 2;
   let ly = in.pinfo.z;
-  let isRock = in.pinfo.w > 0.5 || bm == 0;
+  let isRock = !isBldg && (in.pinfo.w > 0.5 || bm == 0);
 
   var n = normalize(in.normal);
   var alb = in.col;
   var em = in.emissive;
 
-  if (isLeaf) {
+  if (isBldg) {
+    // Crisp medieval stone masonry & timber grain + warm base contact AO!
+    let m1 = vnoise3p(in.lpos * 0.14);
+    let m2 = vnoise3p(in.lpos * 0.34);
+    let baseAO = smoothstep(0.0, 16.0, ly) * 0.28 + 0.72;
+    alb = alb * (0.82 + m1 * 0.22 + m2 * 0.14) * baseAO;
+    n = normalize(n + vec3((m2 - 0.5) * 0.16, (m1 - 0.5) * 0.12, (m2 - 0.5) * 0.16));
+  } else if (isLeaf) {
     // Painterly foliage clusters + sunlit crown tips + dappled underside AO
     let c1 = vnoise3p(in.lpos * 0.085);
     let c2 = vnoise3p(in.lpos * 0.21 + vec3(4.3, 1.7, 2.9));
@@ -1401,10 +1427,10 @@ fn fs(in: VSOut) -> @location(0) vec4<f32> {
 
 const MAX_PILLARS: i32 = 8
 const MAX_HERO3D: i32 = 256
-const MAX_PROP3D: i32 = 72
+const MAX_PROP3D: i32 = 96
 const TILE_PIXELS: i32 = 65536
 const PROP_INST_BYTES: i32 = MAX_PROP3D * 32
-const PROP_MESH_MAX_FLOATS: i32 = 16384
+const PROP_MESH_MAX_FLOATS: i32 = 160000
 const HERO_INST_BYTES: i32 = MAX_HERO3D * 48
 const HERO_MESH_MAX_FLOATS: i32 = 256000
 const HERO_TEX_OFFSET_BYTES: i32 = HERO_INST_BYTES + HERO_MESH_MAX_FLOATS * 4
@@ -1432,6 +1458,7 @@ export class World3D {
   heroMeshUploaded: i32 = 0
   heroTexUploaded: i32 = 0
   heroMeshReady: boolean = false
+  propMeshUploaded: i32 = 0
   propMeshReady: boolean = false
   bossMeshUploaded: i32 = 0
   bossTexUploaded: boolean = false
@@ -1478,8 +1505,8 @@ export class World3D {
     this.instData = new Float32Array(MAX_PILLARS * 8)
     this.propData = new Float32Array(MAX_PROP3D * 8)
     this.propSorted = new Float32Array(MAX_PROP3D * 8)
-    this.pOff = new Int32Array(4)
-    this.pCnt = new Int32Array(4)
+    this.pOff = new Int32Array(8)
+    this.pCnt = new Int32Array(8)
     this.heroData = new Float32Array(MAX_HERO3D * 12)
     this.heroSorted = new Float32Array(MAX_HERO3D * 12)
     this.clsOff = new Int32Array(4)
@@ -1664,16 +1691,24 @@ export class World3D {
         return true
       }
     }
-    if (!this.propMeshReady && PROP3D_META[9] !== 0) {
-      const pw: i32 = PROP3D_META[8]
-      const cnt: i32 = pw < PROP_MESH_MAX_FLOATS ? pw : PROP_MESH_MAX_FLOATS
-      const chunk: Float32Array = this.uploadChunk
-      for (let i: i32 = 0; i < cnt; i++) {
-        chunk[i] = bitsToF32(PROP3D_DATA[i])
+    if (!this.propMeshReady && PROP3D_META[17] !== 0) {
+      const pw: i32 = PROP3D_META[16]
+      const startW: i32 = this.propMeshUploaded
+      if (startW < pw) {
+        const rem: i32 = pw - startW
+        const cnt: i32 = rem < TILE_PIXELS ? rem : TILE_PIXELS
+        const chunk: Float32Array = this.uploadChunk
+        for (let i: i32 = 0; i < cnt; i++) {
+          chunk[i] = bitsToF32(PROP3D_DATA[startW + i])
+        }
+        gfxStorageWrite(this.propBuf, PROP_INST_BYTES + startW * 4, chunk, cnt)
+        this.propMeshUploaded = startW + cnt
+        if (this.propMeshUploaded >= pw) {
+          this.propMeshReady = true
+        }
+        return true
       }
-      gfxStorageWrite(this.propBuf, PROP_INST_BYTES, chunk, cnt)
       this.propMeshReady = true
-      return true
     }
     if (!this.bossMeshReady && BOSS3D_META[9] !== 0) {
       const totalWords: i32 = BOSS3D_META[8]
@@ -1813,8 +1848,8 @@ export class World3D {
       }
     }
     if (this.propCount > 0 && this.propDirty && !uploadingTex) {
-      // Bucket 3D nature props into 4 KayKit mesh types: 0=Oak, 1=Pine, 2=Boulder, 3=Volcanic Crag
-      for (let k: i32 = 0; k < 4; k++) {
+      // Bucket 3D props into 8 KayKit mesh types: 0=Oak, 1=Pine, 2=Boulder, 3=Crag, 4=Castle, 5=Tavern, 6=Cottage, 7=Tower
+      for (let k: i32 = 0; k < 8; k++) {
         this.pCnt[k] = 0
       }
       for (let i: i32 = 0; i < this.propCount; i++) {
@@ -1822,11 +1857,11 @@ export class World3D {
         const kind: i32 = toI32(this.propData[o + 5])
         const bm: i32 = toI32(this.propData[o + 6])
         const seed: f64 = toF64(this.propData[o + 7])
-        const m: i32 = kind === 1 ? 2 : bm === 0 ? 3 : seed > 0.74 ? 1 : 0
+        const m: i32 = kind >= 4 && kind < 8 ? kind : kind === 1 ? 2 : bm === 0 ? 3 : seed > 0.74 ? 1 : 0
         this.pCnt[m] = this.pCnt[m] + 1
       }
       let pacc: i32 = 0
-      for (let k: i32 = 0; k < 4; k++) {
+      for (let k: i32 = 0; k < 8; k++) {
         this.pOff[k] = pacc
         pacc = pacc + this.pCnt[k]
         this.pCnt[k] = 0
@@ -1836,7 +1871,7 @@ export class World3D {
         const kind: i32 = toI32(this.propData[o + 5])
         const bm: i32 = toI32(this.propData[o + 6])
         const seed: f64 = toF64(this.propData[o + 7])
-        const m: i32 = kind === 1 ? 2 : bm === 0 ? 3 : seed > 0.74 ? 1 : 0
+        const m: i32 = kind >= 4 && kind < 8 ? kind : kind === 1 ? 2 : bm === 0 ? 3 : seed > 0.74 ? 1 : 0
         const dst: i32 = (this.pOff[m] + this.pCnt[m]) * 8
         this.pCnt[m] = this.pCnt[m] + 1
         for (let j: i32 = 0; j < 8; j++) {
@@ -1934,7 +1969,7 @@ export class World3D {
       gfxUniform(18, this.eyeZ)
       gfxUniform(19, timeSec)
       gfxUniform(20, 1.0)
-      for (let m: i32 = 0; m < 4; m++) {
+      for (let m: i32 = 0; m < 8; m++) {
         const cnt: i32 = this.pCnt[m]
         const vCnt: i32 = PROP3D_META[m * 2 + 1]
         if (cnt > 0 && vCnt > 0) {
