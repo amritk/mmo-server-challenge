@@ -125,7 +125,7 @@
           const [resBin, resTex, resProp, resBossBin, resBossTex] = await Promise.all([
             fetch("./heroes3d.bin?v=2"),
             fetch("./kaykit-atlas.png?v=1"),
-            fetch("./props3d.bin?v=2"),
+            fetch("./props3d.bin?v=3"),
             fetch("./bosses3d.bin?v=1"),
             fetch("./kaykit-boss-tex.png?v=1"),
           ]);
@@ -152,12 +152,12 @@
           }
           if (resProp.ok && st.PROP3D_META && st.PROP3D_DATA) {
             const pu32 = new Uint32Array(await resProp.arrayBuffer());
-            if (pu32.length > 8) {
-              for (let i = 0; i < 8; i++) st.PROP3D_META[i] = pu32[i];
-              const nw = Math.min(pu32.length - 8, st.PROP3D_DATA.length);
-              st.PROP3D_DATA.set(pu32.subarray(8, 8 + nw));
-              st.PROP3D_META[8] = nw;
-              st.PROP3D_META[9] = 1;
+            if (pu32.length > 16) {
+              for (let i = 0; i < 16; i++) st.PROP3D_META[i] = pu32[i];
+              const nw = Math.min(pu32.length - 16, st.PROP3D_DATA.length);
+              st.PROP3D_DATA.set(pu32.subarray(16, 16 + nw));
+              st.PROP3D_META[16] = nw;
+              st.PROP3D_META[17] = 1;
             }
           }
           if (resBossBin.ok && st.BOSS3D_META && st.BOSS3D_DATA) {

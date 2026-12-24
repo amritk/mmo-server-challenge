@@ -140,6 +140,67 @@ const biomeMapCol = (b: i32): i32 => {
   return 0x261419
 }
 
+// 4 Hub Towns across the 10,000x10,000 continent (client-side 3D KayKit architecture & NPCs: zero server bandwidth!)
+const TOWN_COUNT: i32 = 4
+const townX = (t: i32): f64 => (t === 0 ? 5000.0 : t === 1 ? 7400.0 : t === 2 ? 2600.0 : 5000.0)
+const townY = (t: i32): f64 => (t === 0 ? 7400.0 : t === 1 ? 2800.0 : t === 2 ? 2800.0 : 5000.0)
+const townBiome = (t: i32): i32 => (t === 0 ? 1 : t === 1 ? 0 : t === 2 ? 2 : 1)
+const townName = (t: i32): string =>
+  t === 0 ? "LOCALHOST KEEP" : t === 1 ? "PORT 8080 CITADEL" : t === 2 ? "DNS SANCTUM" : "GATEWAY CROSSROADS"
+
+// 8 Interactive 3D Town NPCs (rendered via HERO_WGSL + gold nameplates + proximity speech bubbles)
+const NPC_COUNT: i32 = 8
+const npcX = (i: i32): f64 =>
+  i === 0 ? 5000.0 : i === 1 ? 4920.0 : i === 2 ? 5085.0 : i === 3 ? 7400.0 : i === 4 ? 7320.0 : i === 5 ? 2600.0 : i === 6 ? 2680.0 : 5000.0
+const npcY = (i: i32): f64 =>
+  i === 0 ? 7380.0 : i === 1 ? 7440.0 : i === 2 ? 7430.0 : i === 3 ? 2780.0 : i === 4 ? 2845.0 : i === 5 ? 2780.0 : i === 6 ? 2845.0 : 5020.0
+const npcCls = (i: i32): i32 =>
+  i === 0 ? 0 : i === 1 ? 3 : i === 2 ? 2 : i === 3 ? 0 : i === 4 ? 3 : i === 5 ? 1 : i === 6 ? 1 : 2
+const npcName = (i: i32): string =>
+  i === 0
+    ? "Mayor 127.0.0.1"
+    : i === 1
+      ? "Innkeeper Cache"
+      : i === 2
+        ? "Scout Traceroute"
+        : i === 3
+          ? "Warden Firewall"
+          : i === 4
+            ? "Forgemaster Socket"
+            : i === 5
+              ? "Archmage Resolver"
+              : i === 6
+                ? "Oracle TTL"
+                : "Herald Sync"
+const npcLine = (i: i32): string =>
+  i === 0
+    ? "Welcome to Localhost! Zero latency guaranteed."
+    : i === 1
+      ? "Rest by the 200 OK Inn! Press F to rush the Boss."
+      : i === 2
+        ? "Three hops north to the Caldera -- watch for Lagspike!"
+        : i === 3
+          ? "Hide behind Aegis Monoliths when the Shockwave hits!"
+          : i === 4
+            ? "Boss kills stack a 5-min Slayer buff up to 5x DMG!"
+            : i === 5
+              ? "Hold RMB to turn like WoW, Shift to Sprint!"
+              : i === 6
+                ? "A new World Boss drops every 60s. Follow the Beacon!"
+                : "Gateway Crossroads: all 3 realms meet right here!"
+
+const nearAnyTown = (wx: f64, wy: f64, rad: f64): boolean => {
+  const r2: f64 = rad * rad
+  for (let t: i32 = 0; t < TOWN_COUNT; t++) {
+    const dx: f64 = wx - townX(t)
+    const dy: f64 = wy - townY(t)
+    if (dx * dx + dy * dy < r2) {
+      return true
+    }
+  }
+  return false
+}
+
 const MAX_PROJ: i32 = 160
 const MAX_AOE: i32 = 8
 const aoeActive: Int32Array = new Int32Array(MAX_AOE)
@@ -2321,9 +2382,24 @@ class GameState {
         this.dr.rectI(mx + gx * mcell, my + gy * mcell, mx + (gx + 1) * mcell, my + (gy + 1) * mcell, biomeMapCol(mb), 240)
       }
     }
-    // Current biome name tucked neatly below the minimap
+    // Current biome or town name tucked neatly below the minimap
     const curB: i32 = biomeAt(this.myVX, this.myVY)
-    this.dr.textCenterI(mx + ms / 2, my + ms + 8, 1, biomeName(curB), biomeAccent(curB))
+    let inTown: i32 = -1
+    for (let t: i32 = 0; t < TOWN_COUNT; t++) {
+      const tdx: f64 = this.myVX - townX(t)
+      const tdy: f64 = this.myVY - townY(t)
+      if (tdx * tdx + tdy * tdy < 320.0 * 320.0) {
+        inTown = t
+        break
+      }
+    }
+    this.dr.textCenterI(
+      mx + ms / 2,
+      my + ms + 8,
+      1,
+      inTown >= 0 ? townName(inTown) : biomeName(curB),
+      inTown >= 0 ? 0xffdf7a : biomeAccent(curB)
+    )
 
     // WoW-style Zone Entry Toast when crossing into a new realm
     if (this.nowTime < this.zoneBannerUntil && this.nowTime >= this.bannerUntil) {
@@ -2332,6 +2408,12 @@ class GameState {
       this.dr.textCenterA(toF64(this.vw) * 0.5, 92.0, 2.0, biomeName(curB), biomeAccent(curB), za)
     }
     const sc: f64 = toF64(ms) / 10000.0
+    // Minimap gold markers for all 4 continent towns
+    for (let t: i32 = 0; t < TOWN_COUNT; t++) {
+      const txM: i32 = mx + rasterPixel(townX(t) * sc)
+      const tyM: i32 = my + rasterPixel(townY(t) * sc)
+      this.dr.rectI(txM - 2, tyM - 2, txM + 2, tyM + 2, 0xffdf7a, RASTER_SOLID)
+    }
     if (this.hasHot) {
       this.dr.disc(toF64(mx) + this.hotX * sc, toF64(my) + this.hotY * sc, 4.0, 0xffcf5a, 0.45)
     }
@@ -2846,6 +2928,49 @@ class GameState {
       this.propGridY = this.myVY
       this.propGridBossX = ax
       this.w3d.clearProps()
+      // 1. Place themed 3D KayKit Medieval Buildings for any nearby Hub Towns!
+      for (let t: i32 = 0; t < TOWN_COUNT; t++) {
+        const cx: f64 = townX(t)
+        const cy: f64 = townY(t)
+        const tdx: f64 = cx - this.myVX
+        const tdy: f64 = cy - this.myVY
+        if (tdx * tdx + tdy * tdy > 1650.0 * 1650.0) {
+          continue
+        }
+        const tb: i32 = townBiome(t)
+        if (t < 3) {
+          // Major Biome Hub: Grand Keep, Cozy Tavern, 2 Watchtowers & 2 Cottages around the village square
+          const kx: f64 = cx
+          const ky: f64 = cy - 125.0
+          this.w3d.pushProp(kx, terrainHeight(kx, ky, ax, ay, hasA) - 2.0, ky, 1.0, 0.0, 4, tb, 0.0)
+          const tx1: f64 = cx - 135.0
+          const ty1: f64 = cy + 20.0
+          this.w3d.pushProp(tx1, terrainHeight(tx1, ty1, ax, ay, hasA) - 2.0, ty1, 1.0, 1.15, 5, tb, 0.0)
+          const tw1x: f64 = cx - 160.0
+          const tw1y: f64 = cy - 115.0
+          this.w3d.pushProp(tw1x, terrainHeight(tw1x, tw1y, ax, ay, hasA) - 2.0, tw1y, 1.0, 0.4, 7, tb, 0.0)
+          const tw2x: f64 = cx + 160.0
+          const tw2y: f64 = cy - 115.0
+          this.w3d.pushProp(tw2x, terrainHeight(tw2x, tw2y, ax, ay, hasA) - 2.0, tw2y, 1.0, -0.4, 7, tb, 0.0)
+          const h1x: f64 = cx + 135.0
+          const h1y: f64 = cy + 25.0
+          this.w3d.pushProp(h1x, terrainHeight(h1x, h1y, ax, ay, hasA) - 2.0, h1y, 1.0, -1.25, 6, tb, 0.0)
+          const h2x: f64 = cx + 65.0
+          const h2y: f64 = cy + 135.0
+          this.w3d.pushProp(h2x, terrainHeight(h2x, h2y, ax, ay, hasA) - 2.0, h2y, 1.0, 2.75, 6, tb, 0.0)
+        } else {
+          // Gateway Crossroads (center of continent): Watchtower, Tavern & Cottage waystation
+          const twx: f64 = cx
+          const twy: f64 = cy - 95.0
+          this.w3d.pushProp(twx, terrainHeight(twx, twy, ax, ay, hasA) - 2.0, twy, 1.0, 0.0, 7, tb, 0.0)
+          const tvx: f64 = cx - 110.0
+          const tvy: f64 = cy + 45.0
+          this.w3d.pushProp(tvx, terrainHeight(tvx, tvy, ax, ay, hasA) - 2.0, tvy, 1.0, 0.9, 5, tb, 0.0)
+          const hmx: f64 = cx + 105.0
+          const hmy: f64 = cy + 45.0
+          this.w3d.pushProp(hmx, terrainHeight(hmx, hmy, ax, ay, hasA) - 2.0, hmy, 1.0, -0.9, 6, tb, 0.0)
+        }
+      }
       const cell3: f64 = 200.0
       const gx0: i32 = toI32(Math.floor(this.myVX / cell3))
       const gy0: i32 = toI32(Math.floor(this.myVY / cell3))
@@ -2860,6 +2985,9 @@ class GameState {
           const wx: f64 = (toF64(gx) + 0.5) * cell3 + jx
           const wy: f64 = (toF64(gy) + 0.5) * cell3 + jy
           if (wx < 40.0 || wx >= 9960.0 || wy < 40.0 || wy >= 9960.0) {
+            continue
+          }
+          if (nearAnyTown(wx, wy, 255.0)) {
             continue
           }
           if (hasA) {
@@ -2934,6 +3062,19 @@ class GameState {
         (fl & 4) !== 0,
         false
       )
+    }
+    // Populate 3D Friendly Town NPCs (real KayKit 3D models turning to greet nearby players!)
+    for (let ni: i32 = 0; ni < NPC_COUNT; ni++) {
+      const nx: f64 = npcX(ni)
+      const nz: f64 = npcY(ni)
+      const ndx: f64 = nx - this.myVX
+      const ndz: f64 = nz - this.myVY
+      if (ndx * ndx + ndz * ndz > 1400.0 * 1400.0) {
+        continue
+      }
+      const ny: f64 = terrainHeight(nx, nz, ax, ay, hasA)
+      const nyaw: f64 = ndx * ndx + ndz * ndz < 260.0 * 260.0 ? Math.atan2(this.myVY - nz, this.myVX - nx) : 1.57
+      this.w3d.pushHero(nx, ny, nz, nyaw, npcCls(ni), 0.0, 0.0, 0.0, 0.0, 0.0, false, true)
     }
 
     // Populate depth-tested 3D KayKit Skeleton Raid Boss (Pass 1, hardware depth-tested against hills/trees/monoliths!)
@@ -3109,6 +3250,44 @@ class GameState {
         const sy: f64 = (this.isoY(this.myVX, this.myVY)) + 6
         this.dr.rect(sx - 12, sy, sx + 12, sy + 3, 0x000000, 180)
         this.dr.rect(sx - 12.0, sy, sx - 12.0 + 24.0 * cd, sy + 3.0, 0xffffff, RASTER_SOLID)
+      }
+    }
+
+    // Friendly Town NPC gold nameplates & proximity speech bubbles (occluded behind hills!)
+    for (let ni: i32 = 0; ni < NPC_COUNT; ni++) {
+      const nx: f64 = npcX(ni)
+      const nz: f64 = npcY(ni)
+      const ndx: f64 = nx - this.myVX
+      const ndz: f64 = nz - this.myVY
+      const d2: f64 = ndx * ndx + ndz * ndz
+      if (d2 > 850.0 * 850.0) {
+        continue
+      }
+      const depth: f64 = this.projDepth(nx, nz)
+      if (depth < 25.0 || depth > 950.0) {
+        continue
+      }
+      const ny: f64 = terrainHeight(nx, nz, ax, ay, hasA)
+      if (this.w3d.isOccludedByTerrain(nx, ny + 18.0, nz, ax, ay, hasA)) {
+        continue
+      }
+      const sx: f64 = this.isoX(nx, nz)
+      const sy: f64 = this.isoY(nx, nz)
+      if (sx < -120.0 || sx > toF64(this.vw) + 120.0 || sy < -60.0 || sy > toF64(this.vh) + 60.0) {
+        continue
+      }
+      const ps: f64 = this.projScale(depth)
+      const headY: f64 = sy - 34.0 * ps
+      this.dr.textCenterA(sx, headY, 1.0, `[NPC] ${npcName(ni)}`, 0xffdf7a, 0.96)
+      if (d2 < 210.0 * 210.0) {
+        const line: string = npcLine(ni)
+        const tw: f64 = toF64(this.dr.textWidth(line, 1)) + 16.0
+        const bx0: f64 = sx - tw * 0.5
+        const by0: f64 = headY - 24.0
+        this.dr.rect(bx0, by0, bx0 + tw, by0 + 18.0, 0x0b0a14, 215)
+        this.dr.rect(bx0, by0, bx0 + tw, by0 + 1.0, 0xffdf7a, 200)
+        this.dr.rect(bx0, by0 + 17.0, bx0 + tw, by0 + 18.0, 0xffdf7a, 200)
+        this.dr.textCenterA(sx, by0 + 4.0, 1.0, line, 0xfff6dc, 0.98)
       }
     }
 

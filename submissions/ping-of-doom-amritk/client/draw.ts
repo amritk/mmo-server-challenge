@@ -38,10 +38,10 @@ export const HERO3D_META = new Int32Array(12)
 export const HERO3D_DATA = new Int32Array(256000)
 /** 512x512 RGBA8 KayKit texture atlas (4 x 256x256 class textures). */
 export const HERO3D_TEX = new Int32Array(512 * 512)
-/** [0..7] = (vStart, vCount) for 4 KayKit nature props, [8] = total u32 words, [9] = ready. */
-export const PROP3D_META = new Int32Array(10)
-/** Packed KayKit 3D nature vertices (4 u32 words per vertex, up to 4,096 verts). */
-export const PROP3D_DATA = new Int32Array(16384)
+/** [0..15] = (vStart, vCount) for 4 nature + 4 medieval building meshes, [16] = total u32 words, [17] = ready. */
+export const PROP3D_META = new Int32Array(18)
+/** Packed KayKit 3D nature & building vertices (4 u32 words per vertex, up to 40,000 verts). */
+export const PROP3D_DATA = new Int32Array(160000)
 /** [0..7] = (vStart, vCount) for 4 KayKit 3D bosses, [8] = total u32 words, [9] = mesh ready, [10] = tex ready. */
 export const BOSS3D_META = new Int32Array(12)
 /** Packed KayKit 3D boss vertices (4 u32 words per vertex, up to 80,000 verts). */
