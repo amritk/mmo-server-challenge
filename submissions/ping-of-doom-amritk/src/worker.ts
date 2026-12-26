@@ -44,9 +44,9 @@ const SEG: i32 = 1395
 const BATCH: i32 = 64
 const RECV_BATCH: i32 = 64
 const RECV_STRIDE: i32 = 2048
-/** Small L2-resident output buffer (~446 KB): flushed frequently so sends hit L2 instead of DRAM. */
+/** Small L1/L2-hot output buffer (~535 KB max, flushed every ~67 KB so sends stay in cache and pace ENA TX). */
 const OUT_CAP: i32 = SEG * 384
-const OUT_FLUSH_AT: i32 = SEG * 192
+const OUT_FLUSH_AT: i32 = SEG * 48
 const SEED_SALT: u64 = 0x5eed12349abcdef1
 const FNV_PRIME: u64 = 0x100000001b3
 /** Every fourth bit: shifted left by a phase p, the slots `s % 4 == p` of a 64-slot word. */
@@ -879,7 +879,7 @@ export class Worker {
     const rec: u8[] = this.nameIn
     put32(rec, 0, this.sess[l])
     rec[4] = toU8(m)
-    for (let i: i32 = 0; i < m; i++) {
+    for (let i: i32 = 0; i < m && 5 + i < toI32(rec.length); i++) {
       rec[5 + i] = this.nameBytes[nb + i]
     }
     this.region.write(this.lay.name(g), rec, 0, NAME_REC)
@@ -951,10 +951,10 @@ export class Worker {
     co[12] = toU8(nlen)
     co[13] = toU8(tlen)
     const nb: i32 = l * NAME_MAX
-    for (let i: i32 = 0; i < nlen; i++) {
+    for (let i: i32 = 0; i < nlen && 14 + i < toI32(co.length); i++) {
       co[14 + i] = this.nameBytes[nb + i]
     }
-    for (let i: i32 = 0; i < tlen; i++) {
+    for (let i: i32 = 0; i < tlen && 30 + i < toI32(co.length); i++) {
       co[30 + i] = this.rbuf[a + 1 + s0 + i]
     }
     this.chatPending = 1
@@ -1115,8 +1115,9 @@ export class Worker {
   /** Move player `l` into this worker's top fighters if their damage now earns it. */
   rank(l: i32): void {
     const top: i32[] = this.top
+    const tlen: i32 = toI32(top.length)
     let at: i32 = -1
-    for (let i: i32 = 0; i < MVP_N; i++) {
+    for (let i: i32 = 0; i < MVP_N && i < tlen; i++) {
       if (top[i] === l) {
         at = i
       }
@@ -1130,7 +1131,7 @@ export class Worker {
       top[at] = l
     }
     // bubble up
-    while (at > 0 && (top[at - 1] < 0 || this.fightDmg[top[at - 1]] < this.fightDmg[l])) {
+    while (at > 0 && at < tlen && (top[at - 1] < 0 || this.fightDmg[top[at - 1]] < this.fightDmg[l])) {
       top[at] = top[at - 1]
       top[at - 1] = l
       at = at - 1
@@ -2006,7 +2007,7 @@ export class Worker {
         }
       }
       // If viewer already had a full tick (ft >= 0), the ONLY players who can be new in <= 50u are recent joins (joinTick > ft)!
-      if (ft >= 0) {
+      if (ft >= 0 && (this.joinRingN[0] + this.joinRingN[1] + this.joinRingN[2] + this.joinRingN[3]) > 0) {
         const gs: i32 = this.gs
         const jring: i32[] = this.joinRing
         const wxa: f32[] = this.wx
@@ -2215,7 +2216,7 @@ export class Worker {
       }
 
       // Recent joins & disconnects over (ft, this.tick]
-      if (hasOld) {
+      if (hasOld && (this.joinRingN[0] + this.joinRingN[1] + this.joinRingN[2] + this.joinRingN[3] + this.leaveRingN[0] + this.leaveRingN[1] + this.leaveRingN[2] + this.leaveRingN[3]) > 0) {
         const gs: i32 = this.gs
         const jring: i32[] = this.joinRing
         const lrid: u32[] = this.leaveRingId
